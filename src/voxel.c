@@ -2065,11 +2065,11 @@ b3ShapeId b3VoxelGrid_GetSectionShape( const b3VoxelGrid* grid, int sectionX, in
 	return section != NULL ? section->shapeId : b3_nullShapeId;
 }
 
-bool b3VoxelGrid_GetFeatureCell( const b3VoxelGrid* grid, b3ShapeId shapeId, int triangleIndex, int* x, int* y, int* z )
+bool b3Shape_GetVoxelCell( b3ShapeId shapeId, int triangleIndex, int* x, int* y, int* z )
 {
-	// Only this grid's world is looked at: another world may belong to another thread. And a destroyed section leaves
-	// its shape slot with the old type and pointer until the slot is reused, so the shape must still exist.
-	if ( shapeId.world0 != grid->worldId.index1 - 1 || b3Shape_IsValid( shapeId ) == false )
+	// A destroyed section leaves its shape slot with the old type and pointer until the slot is reused, so the shape
+	// must still exist
+	if ( b3Shape_IsValid( shapeId ) == false )
 	{
 		return false;
 	}
@@ -2077,7 +2077,7 @@ bool b3VoxelGrid_GetFeatureCell( const b3VoxelGrid* grid, b3ShapeId shapeId, int
 	b3World* world = b3GetWorld( shapeId.world0 );
 	b3Shape* shape = b3Array_Get( world->shapes, shapeId.index1 - 1 );
 	int cell = B3_VOXEL_KEY_CELL( triangleIndex );
-	if ( shape->type != b3_voxelShape || shape->voxel->grid != grid || cell < 0 || cell >= B3_VOXEL_SECTION_CELLS )
+	if ( shape->type != b3_voxelShape || cell < 0 || cell >= B3_VOXEL_SECTION_CELLS )
 	{
 		return false;
 	}
