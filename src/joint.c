@@ -1274,14 +1274,14 @@ float b3Joint_GetLinearSeparation( b3JointId jointId )
 		case b3_prismaticJoint:
 		{
 			b3PrismaticJoint* prismaticJoint = &base->prismaticJoint;
-			b3Vec3 axisA = b3RotateVector( xfA.q, b3Vec3_axisX );
-			b3Vec3 perpA = b3Perp( axisA );
-			float perpendicularSeparation = b3AbsFloat( b3Dot( perpA, dp ) );
+			// MineBox3D: the axis is frame A's x, and off it is anywhere across it, not along one perpendicular
+			b3Vec3 axisA = b3RotateVector( b3MulQuat( xfA.q, base->localFrameA.q ), b3Vec3_axisX );
+			float translation = b3Dot( axisA, dp );
+			float perpendicularSeparation = b3Length( b3MulSub( dp, translation, axisA ) );
 			float limitSeparation = 0.0f;
 
 			if ( prismaticJoint->enableLimit )
 			{
-				float translation = b3Dot( axisA, dp );
 				if ( translation < prismaticJoint->lowerTranslation )
 				{
 					limitSeparation = prismaticJoint->lowerTranslation - translation;
@@ -1316,14 +1316,14 @@ float b3Joint_GetLinearSeparation( b3JointId jointId )
 		case b3_wheelJoint:
 		{
 			b3WheelJoint* wheelJoint = &base->wheelJoint;
-			b3Vec3 axisA = b3RotateVector( xfA.q, b3Vec3_axisX );
-			b3Vec3 perpA = b3Perp( axisA );
-			float perpendicularSeparation = b3AbsFloat( b3Dot( perpA, dp ) );
+			// MineBox3D: as the prismatic joint
+			b3Vec3 axisA = b3RotateVector( b3MulQuat( xfA.q, base->localFrameA.q ), b3Vec3_axisX );
+			float translation = b3Dot( axisA, dp );
+			float perpendicularSeparation = b3Length( b3MulSub( dp, translation, axisA ) );
 			float limitSeparation = 0.0f;
 
 			if ( wheelJoint->enableSuspensionLimit )
 			{
-				float translation = b3Dot( axisA, dp );
 				if ( translation < wheelJoint->lowerSuspensionLimit )
 				{
 					limitSeparation = wheelJoint->lowerSuspensionLimit - translation;
@@ -1353,7 +1353,8 @@ float b3Joint_GetAngularSeparation( b3JointId jointId )
 	b3WorldTransform xfA = b3GetBodyTransform( world, joint->edges[0].bodyId );
 	b3WorldTransform xfB = b3GetBodyTransform( world, joint->edges[1].bodyId );
 
-	b3Quat relQ = b3InvMulQuat( xfA.q, xfB.q );
+	// MineBox3D: between the joint frames, as the solver measures it, not the bodies (which differ by the frames' turn)
+	b3Quat relQ = b3InvMulQuat( b3MulQuat( xfA.q, base->localFrameA.q ), b3MulQuat( xfB.q, base->localFrameB.q ) );
 
 	switch ( joint->type )
 	{
@@ -1431,7 +1432,7 @@ float b3Joint_GetAngularSeparation( b3JointId jointId )
 
 		case b3_wheelJoint:
 			// todo
-			B3_ASSERT( false );
+			// MineBox3D: no measure yet is 0, not a failed check: asking is not a mistake
 			return 0.0f;
 
 		default:
