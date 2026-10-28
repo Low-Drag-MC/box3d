@@ -2151,6 +2151,8 @@ void b3Solve( b3World* world, b3StepContext* stepContext )
 						// childIndex argument is irrelevant for it. shapeA carries the compound.
 						event.userMaterialIdA = b3GetShapeUserMaterialId( shapeA, contact->childIndex, triangleIndex );
 						event.userMaterialIdB = b3GetShapeUserMaterialId( shapeB, 0, triangleIndex );
+						// MineBox3D: which triangle (on terrain: which block cell) the hit was on
+						event.triangleIndex = triangleIndex;
 
 						b3Array_Push( world->contactHitEvents, event );
 					}

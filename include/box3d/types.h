@@ -1197,6 +1197,10 @@ typedef struct b3ContactHitEvent
 	/// User material on shape B
 	uint64_t userMaterialIdB;
 
+	/// MineBox3D: the triangle of shape A the hit point is on (mesh, height field, voxel terrain), the one the materials
+	/// were taken from; 0 otherwise.
+	int triangleIndex;
+
 } b3ContactHitEvent;
 
 /// Contact events are buffered in the world and are available
