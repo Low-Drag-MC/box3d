@@ -31,6 +31,8 @@
 static bool s_warnedRects = false;
 static bool s_warnedTriangles = false;
 
+static b3VoxelSection* b3FindSection( const b3VoxelGrid* grid, int sx, int sy, int sz );
+
 static inline float b3VoxelAxis( b3Vec3 v, int axis )
 {
 	return axis == 0 ? v.x : ( axis == 1 ? v.y : v.z );
@@ -589,6 +591,67 @@ int b3CollectVoxelContactTriangles( const b3VoxelSection* section, b3AABB localB
 	}
 
 	return count;
+}
+
+typedef struct b3VoxelDebugContext
+{
+	float* vertices;
+	uint8_t* flags;
+	int capacity;
+	int count;
+} b3VoxelDebugContext;
+
+static bool b3DebugRectFcn( const b3VoxelSection* section, int x, int y, int z, int k, int d, int r, float w, b3VoxelRect rect,
+							void* context )
+{
+	B3_UNUSED( k, r );
+	b3VoxelDebugContext* debug = context;
+
+	bool flat[4];
+	for ( int side = 0; side < 4; ++side )
+	{
+		flat[side] = b3IsFlatEdge( section, x, y, z, d, w, rect, side );
+	}
+
+	b3Vec3 vertices[2][3];
+	int sides[2][3];
+	b3MakeRectTriangles( x, y, z, d, w, rect, vertices, sides );
+	for ( int t = 0; t < 2; ++t )
+	{
+		if ( debug->count < debug->capacity )
+		{
+			float* v = debug->vertices + 9 * debug->count;
+			int flags = 0;
+			for ( int e = 0; e < 3; ++e )
+			{
+				v[3 * e + 0] = vertices[t][e].x;
+				v[3 * e + 1] = vertices[t][e].y;
+				v[3 * e + 2] = vertices[t][e].z;
+				int side = sides[t][e];
+				if ( side < 0 || flat[side] )
+				{
+					flags |= b3_voxelFlatEdges[e];
+				}
+			}
+			debug->flags[debug->count] = (uint8_t)flags;
+		}
+		debug->count += 1;
+	}
+	return true;
+}
+
+int b3VoxelGrid_CollectTriangles( const b3VoxelGrid* grid, int sectionX, int sectionY, int sectionZ, b3AABB localBounds,
+								  float* vertices, uint8_t* flags, int capacity )
+{
+	const b3VoxelSection* section = b3FindSection( grid, sectionX, sectionY, sectionZ );
+	if ( section == NULL )
+	{
+		return 0;
+	}
+
+	b3VoxelDebugContext context = { vertices, flags, capacity, 0 };
+	b3QueryVoxelRects( section, localBounds, b3DebugRectFcn, &context );
+	return context.count;
 }
 
 typedef struct b3VoxelQueryContext

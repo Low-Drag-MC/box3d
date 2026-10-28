@@ -92,6 +92,12 @@ B3_API bool b3VoxelGrid_HasSection( const b3VoxelGrid* grid, int sectionX, int s
 /// The number of sections.
 B3_API int b3VoxelGrid_GetSectionCount( const b3VoxelGrid* grid );
 
+/// What contacts see of a section: the exposed triangles overlapping localBounds (section coordinates,
+/// 0 to 16), nine floats each into vertices and b3MeshEdgeFlags into flags, up to capacity. Returns how many
+/// there are, which may be more. For debug drawing and tests; it works the triangles out again each call.
+B3_API int b3VoxelGrid_CollectTriangles( const b3VoxelGrid* grid, int sectionX, int sectionY, int sectionZ, b3AABB localBounds,
+										 float* vertices, uint8_t* flags, int capacity );
+
 /// The shape of a section, b3_nullShapeId if it does not exist.
 B3_API b3ShapeId b3VoxelGrid_GetSectionShape( const b3VoxelGrid* grid, int sectionX, int sectionY, int sectionZ );
 
