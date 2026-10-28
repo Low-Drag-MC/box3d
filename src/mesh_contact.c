@@ -915,6 +915,44 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 					break;
 			}
 
+			// MineBox3D: a sphere's ghost collisions are found above by vertex indices, which only see
+			// one mesh. When the feature hit is an edge (or a vertex between edges) that b3IdentifyEdges
+			// marked flat, the surface carries on coplanar past it, possibly in another mesh, where
+			// this one cannot see it. A contact there that does not push along the triangle's own
+			// normal is a ghost of the edge, the same edges the hull path ignores below.
+			if ( shouldCollide == true )
+			{
+				int flags = m->triangleFlags;
+				bool flat = false;
+				switch ( feature )
+				{
+					case b3_featureEdge1:
+						flat = ( flags & b3_flatEdge1 ) == b3_flatEdge1;
+						break;
+					case b3_featureEdge2:
+						flat = ( flags & b3_flatEdge2 ) == b3_flatEdge2;
+						break;
+					case b3_featureEdge3:
+						flat = ( flags & b3_flatEdge3 ) == b3_flatEdge3;
+						break;
+					case b3_featureVertex1:
+						flat = ( flags & ( b3_flatEdge1 | b3_flatEdge3 ) ) == ( b3_flatEdge1 | b3_flatEdge3 );
+						break;
+					case b3_featureVertex2:
+						flat = ( flags & ( b3_flatEdge1 | b3_flatEdge2 ) ) == ( b3_flatEdge1 | b3_flatEdge2 );
+						break;
+					case b3_featureVertex3:
+						flat = ( flags & ( b3_flatEdge2 | b3_flatEdge3 ) ) == ( b3_flatEdge2 | b3_flatEdge3 );
+						break;
+					default:
+						break;
+				}
+				if ( flat && b3Dot( m->normal, m->triangleNormal ) < 0.999f )
+				{
+					shouldCollide = false;
+				}
+			}
+
 			if ( shouldCollide == true )
 			{
 				acceptedManifolds[acceptedManifoldCount++] = m;
