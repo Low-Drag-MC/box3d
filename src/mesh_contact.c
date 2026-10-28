@@ -8,6 +8,7 @@
 #include "qsort.h"
 #include "shape.h"
 #include "simd.h"
+#include "voxel.h"
 
 #include "box3d/types.h"
 
@@ -76,12 +77,15 @@ static int b3QueryHeightFieldTriangles( int* indices, int capacity, const b3Heig
 
 static void b3RefreshCache( b3Contact* contact, const b3Shape* shapeA, b3WorldTransform xfA, const b3AABB* bounds, b3Arena arena )
 {
-	B3_ASSERT( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape );
+	B3_ASSERT( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape || shapeA->type == b3_voxelShape );
 
 	b3MeshContact* meshContact = &contact->meshContact;
 
+	// MineBox3D: a voxel contact's triangles live beside the caches; refresh if they do not line up
+	bool voxelReady = shapeA->type != b3_voxelShape || meshContact->voxelTriangles.count == meshContact->triangleCache.count;
+
 	// If the dynamic body didn't move out of the cached query bounds we are done!
-	if ( b3AABB_Contains( meshContact->queryBounds, *bounds ) )
+	if ( voxelReady && b3AABB_Contains( meshContact->queryBounds, *bounds ) )
 	{
 		if ( shapeA->type == b3_meshShape )
 		{
@@ -110,9 +114,17 @@ static void b3RefreshCache( b3Contact* contact, const b3Shape* shapeA, b3WorldTr
 	b3Transform meshTransform = b3ToRelativeTransform( xfA, b3Pos_zero );
 	b3AABB localBounds = b3AABB_Transform( b3InvertTransform( meshTransform ), meshContact->queryBounds );
 	int triangleCount;
+	b3Triangle* voxelTriangles = NULL;
 	if ( shapeA->type == b3_meshShape )
 	{
 		triangleCount = b3QueryMeshTriangles( triangleIndices, triangleCapacity, &shapeA->mesh, localBounds );
+	}
+	else if ( shapeA->type == b3_voxelShape )
+	{
+		// MineBox3D: the exposed faces, made into triangles here once for every step until the next refresh
+		voxelTriangles = b3Bump( &arena, triangleCapacity * (int)sizeof( b3Triangle ) );
+		triangleCount =
+			b3CollectVoxelContactTriangles( shapeA->voxel, localBounds, triangleIndices, voxelTriangles, triangleCapacity, &arena );
 	}
 	else
 	{
@@ -164,6 +176,15 @@ static void b3RefreshCache( b3Contact* contact, const b3Shape* shapeA, b3WorldTr
 		{
 			B3_ASSERT( 0 <= contact->meshContact.triangleCache.data[i].triangleIndex &&
 					   contact->meshContact.triangleCache.data[i].triangleIndex < shapeA->mesh.data->triangleCount );
+		}
+	}
+
+	if ( shapeA->type == b3_voxelShape )
+	{
+		b3Array_Resize( contact->meshContact.voxelTriangles, triangleCount );
+		if ( triangleCount > 0 )
+		{
+			memcpy( contact->meshContact.voxelTriangles.data, voxelTriangles, triangleCount * sizeof( b3Triangle ) );
 		}
 	}
 }
@@ -525,11 +546,46 @@ typedef struct b3Cluster
 	int pointCount;
 } b3Cluster;
 
+// MineBox3D: a sphere's ghost collisions are found by vertex indices, which only see one mesh. When the
+// feature hit is an edge (or a vertex between edges) marked flat, the surface carries on coplanar past it,
+// possibly in another mesh, where this one cannot see it. A contact there that does not push along the
+// triangle's own normal is a ghost of the edge, the same edges the hull path ignores.
+static bool b3IsFlatFeatureGhost( const b3LocalManifold* m )
+{
+	int flags = m->triangleFlags;
+	bool flat = false;
+	switch ( m->feature )
+	{
+		case b3_featureEdge1:
+			flat = ( flags & b3_flatEdge1 ) == b3_flatEdge1;
+			break;
+		case b3_featureEdge2:
+			flat = ( flags & b3_flatEdge2 ) == b3_flatEdge2;
+			break;
+		case b3_featureEdge3:
+			flat = ( flags & b3_flatEdge3 ) == b3_flatEdge3;
+			break;
+		case b3_featureVertex1:
+			flat = ( flags & ( b3_flatEdge1 | b3_flatEdge3 ) ) == ( b3_flatEdge1 | b3_flatEdge3 );
+			break;
+		case b3_featureVertex2:
+			flat = ( flags & ( b3_flatEdge1 | b3_flatEdge2 ) ) == ( b3_flatEdge1 | b3_flatEdge2 );
+			break;
+		case b3_featureVertex3:
+			flat = ( flags & ( b3_flatEdge2 | b3_flatEdge3 ) ) == ( b3_flatEdge2 | b3_flatEdge3 );
+			break;
+		default:
+			break;
+	}
+
+	return flat && b3Dot( m->normal, m->triangleNormal ) < 0.999f;
+}
+
 bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact, const b3Shape* shapeA,
 							 const uint16_t* materialMap, b3WorldTransform xfA, const b3Shape* shapeB, b3WorldTransform xfB,
 							 bool isFast, b3Arena arena )
 {
-	B3_ASSERT( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape );
+	B3_ASSERT( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape || shapeA->type == b3_voxelShape );
 	B3_UNUSED( workerIndex );
 	B3_UNUSED( isFast );
 	B3_UNUSED( materialMap );
@@ -542,7 +598,8 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 	b3MeshContact* meshContact = &contact->meshContact;
 	int triangleCount = meshContact->triangleCache.count;
 
-	b3LocalManifold** acceptedManifolds = b3Bump( &arena, triangleCount * sizeof( b3LocalManifold* ) );
+	// MineBox3D: one more for a voxel shape's push out
+	b3LocalManifold** acceptedManifolds = b3Bump( &arena, ( triangleCount + 1 ) * sizeof( b3LocalManifold* ) );
 	int acceptedManifoldCount = 0;
 	b3LocalManifold** tentativeManifolds = b3Bump( &arena, triangleCount * sizeof( b3LocalManifold* ) );
 	int tentativeManifoldCount = 0;
@@ -637,6 +694,14 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 				lanes[1][lane] = b3Mul( meshScale, meshVertices[meshFlipped ? meshTriangle.index3 : meshTriangle.index2] );
 				lanes[2][lane] = b3Mul( meshScale, meshVertices[meshFlipped ? meshTriangle.index2 : meshTriangle.index3] );
 			}
+			else if ( shapeA->type == b3_voxelShape )
+			{
+				// MineBox3D
+				const b3Triangle* triangle = meshContact->voxelTriangles.data + index;
+				lanes[0][lane] = triangle->vertices[0];
+				lanes[1][lane] = triangle->vertices[1];
+				lanes[2][lane] = triangle->vertices[2];
+			}
 			else
 			{
 				B3_ASSERT( shapeA->type == b3_heightShape );
@@ -722,6 +787,11 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 		if ( shapeA->type == b3_meshShape )
 		{
 			triangle = b3GetMeshTriangle( &shapeA->mesh, triangleIndex );
+		}
+		else if ( shapeA->type == b3_voxelShape )
+		{
+			// MineBox3D
+			triangle = meshContact->voxelTriangles.data[index];
 		}
 		else
 		{
@@ -920,37 +990,9 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 			// marked flat, the surface carries on coplanar past it, possibly in another mesh, where
 			// this one cannot see it. A contact there that does not push along the triangle's own
 			// normal is a ghost of the edge, the same edges the hull path ignores below.
-			if ( shouldCollide == true )
+			if ( shouldCollide == true && b3IsFlatFeatureGhost( m ) )
 			{
-				int flags = m->triangleFlags;
-				bool flat = false;
-				switch ( feature )
-				{
-					case b3_featureEdge1:
-						flat = ( flags & b3_flatEdge1 ) == b3_flatEdge1;
-						break;
-					case b3_featureEdge2:
-						flat = ( flags & b3_flatEdge2 ) == b3_flatEdge2;
-						break;
-					case b3_featureEdge3:
-						flat = ( flags & b3_flatEdge3 ) == b3_flatEdge3;
-						break;
-					case b3_featureVertex1:
-						flat = ( flags & ( b3_flatEdge1 | b3_flatEdge3 ) ) == ( b3_flatEdge1 | b3_flatEdge3 );
-						break;
-					case b3_featureVertex2:
-						flat = ( flags & ( b3_flatEdge1 | b3_flatEdge2 ) ) == ( b3_flatEdge1 | b3_flatEdge2 );
-						break;
-					case b3_featureVertex3:
-						flat = ( flags & ( b3_flatEdge2 | b3_flatEdge3 ) ) == ( b3_flatEdge2 | b3_flatEdge3 );
-						break;
-					default:
-						break;
-				}
-				if ( flat && b3Dot( m->normal, m->triangleNormal ) < 0.999f )
-				{
-					shouldCollide = false;
-				}
+				shouldCollide = false;
 			}
 
 			if ( shouldCollide == true )
@@ -970,6 +1012,13 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 			int triangleFlags = m->triangleFlags;
 
 			if ( ( triangleFlags & b3_allFlatEdges ) == b3_allFlatEdges )
+			{
+				continue;
+			}
+
+			// MineBox3D: voxel edges are flat by geometry, across sections too, so the edge may be found by
+			// another section's contact this one cannot see
+			if ( shapeA->type == b3_voxelShape && b3IsFlatFeatureGhost( m ) )
 			{
 				continue;
 			}
@@ -1003,6 +1052,19 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 	}
 
 	B3_ASSERT( acceptedManifoldCount <= triangleCount );
+
+	// MineBox3D: one sided triangles cannot hold a body that is already inside the terrain. Push it out of
+	// the nearest open face of the box it is in.
+	b3LocalManifold rescueManifold;
+	b3LocalManifoldPoint rescuePoints[4];
+	if ( shapeA->type == b3_voxelShape )
+	{
+		rescueManifold.points = rescuePoints;
+		if ( b3ComputeVoxelRescueManifold( shapeA->voxel, shapeB, transformAtoB, &rescueManifold, 4 ) )
+		{
+			acceptedManifolds[acceptedManifoldCount++] = &rescueManifold;
+		}
+	}
 
 	if ( acceptedManifoldCount == 0 )
 	{
@@ -1266,12 +1328,12 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 		float restitution = 0.0f;
 		float sampleCount = 0.0f;
 
-		const uint8_t* materialIndices;
+		const uint8_t* materialIndices = NULL;
 		if ( shapeA->type == b3_meshShape )
 		{
 			materialIndices = b3GetMeshMaterialIndices( shapeA->mesh.data );
 		}
-		else
+		else if ( shapeA->type == b3_heightShape )
 		{
 			materialIndices = b3GetHeightFieldMaterialIndices( shapeA->heightField );
 		}
@@ -1283,23 +1345,32 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 			for ( int j = 0; j < pointCount; ++j )
 			{
 				int triangleIndex = manifold->points[j].triangleIndex;
-				int materialIndex;
-				if ( shapeA->type == b3_meshShape )
+				b3SurfaceMaterial material;
+				if ( shapeA->type == b3_voxelShape )
 				{
-					materialIndex = materialIndices[triangleIndex];
-
-					if ( materialMap != NULL )
-					{
-						materialIndex = materialMap[materialIndex];
-					}
+					// MineBox3D: the material of the cell's collider, from the grid's table
+					material = *b3GetVoxelMaterial( shapeA->voxel, triangleIndex, materialsA );
 				}
 				else
 				{
-					materialIndex = materialIndices[triangleIndex >> 1];
-				}
+					int materialIndex;
+					if ( shapeA->type == b3_meshShape )
+					{
+						materialIndex = materialIndices[triangleIndex];
 
-				materialIndex = b3ClampInt( materialIndex, 0, shapeA->materialCount - 1 );
-				b3SurfaceMaterial material = materialsA[materialIndex];
+						if ( materialMap != NULL )
+						{
+							materialIndex = materialMap[materialIndex];
+						}
+					}
+					else
+					{
+						materialIndex = materialIndices[triangleIndex >> 1];
+					}
+
+					materialIndex = b3ClampInt( materialIndex, 0, shapeA->materialCount - 1 );
+					material = materialsA[materialIndex];
+				}
 				friction += world->frictionCallback( material.friction, material.userMaterialId, materialB->friction,
 													 materialB->userMaterialId );
 				restitution += world->restitutionCallback( material.restitution, material.userMaterialId, materialB->restitution,

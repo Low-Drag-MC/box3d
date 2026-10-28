@@ -9,6 +9,7 @@
 #include "physics_world.h"
 #include "recording.h"
 #include "sensor.h"
+#include "voxel.h"
 
 // needed for dll export
 #include "aabb.h"
@@ -60,6 +61,7 @@ static float b3ComputeShapeMargin( b3Shape* shape )
 		case b3_meshShape:
 		case b3_heightShape:
 		case b3_compoundShape:
+		case b3_voxelShape:
 		{
 			// Static-only shapes: broadphase uses speculative distance for static
 			// proxies, so the per-shape margin is never consumed in practice.
@@ -156,6 +158,13 @@ static b3Shape* b3CreateShapeInternal( b3World* world, b3Body* body, b3WorldTran
 
 		case b3_heightShape:
 			shape->heightField = (b3HeightFieldData*)geometry;
+			break;
+
+		case b3_voxelShape:
+			// MineBox3D: static and not a sensor, like compounds
+			B3_ASSERT( body->type == b3_staticBody );
+			B3_ASSERT( def->isSensor == false );
+			shape->voxel = (const b3VoxelSection*)geometry;
 			break;
 
 		default:
@@ -271,9 +280,15 @@ static b3ShapeId b3CreateShape( b3BodyId bodyId, const b3ShapeDef* def, const vo
 	}
 
 	b3Body* body = b3GetBodyFullId( world, bodyId );
-	if ( body->type != b3_staticBody && ( shapeType == b3_compoundShape || shapeType == b3_heightShape ) )
+	if ( body->type != b3_staticBody &&
+		 ( shapeType == b3_compoundShape || shapeType == b3_heightShape || shapeType == b3_voxelShape ) )
 	{
-		// Compound and height shapes must be on static bodies.
+		// Compound and height shapes must be on static bodies. MineBox3D: voxel shapes too.
+		return b3_nullShapeId;
+	}
+
+	if ( shapeType == b3_voxelShape && def->isSensor )
+	{
 		return b3_nullShapeId;
 	}
 
@@ -451,6 +466,12 @@ b3ShapeId b3CreateHeightFieldShape( b3BodyId bodyId, const b3ShapeDef* def, cons
 	return shapeId;
 }
 
+b3ShapeId b3CreateVoxelShape( b3BodyId bodyId, const b3ShapeDef* def, const b3VoxelSection* section )
+{
+	// MineBox3D: made by b3VoxelGrid. Recording does not know voxel shapes; the grid refuses a recording world.
+	return b3CreateShape( bodyId, def, section, b3_voxelShape, b3Transform_identity, b3Vec3_one, false );
+}
+
 b3ShapeId b3CreateBakedCompoundShape( b3BodyId bodyId, b3ShapeDef* def, const b3CompoundData* compound )
 {
 	B3_ASSERT( compound->version == B3_COMPOUND_VERSION );
@@ -623,6 +644,9 @@ b3AABB b3ComputeShapeAABB( const b3Shape* shape, b3Transform transform )
 		case b3_sphereShape:
 			return b3ComputeSphereAABB( &shape->sphere, transform );
 
+		case b3_voxelShape:
+			return b3ComputeVoxelAABB( shape->voxel, transform );
+
 		default:
 		{
 			B3_ASSERT( false );
@@ -700,6 +724,8 @@ b3Vec3 b3GetShapeCentroid( const b3Shape* shape )
 			b3AABB aabb = b3ComputeHeightFieldAABB( shape->heightField, b3Transform_identity );
 			return b3AABB_Center( aabb );
 		}
+		case b3_voxelShape:
+			return (b3Vec3){ 8.0f, 8.0f, 8.0f };
 		default:
 			return b3Vec3_zero;
 	}
@@ -876,6 +902,9 @@ b3CastOutput b3RayCastShape( const b3Shape* shape, b3Transform transform, const 
 		case b3_heightShape:
 			output = b3RayCastHeightField( shape->heightField, &localInput );
 			break;
+		case b3_voxelShape:
+			output = b3RayCastVoxel( shape->voxel, &localInput );
+			break;
 		default:
 			return output;
 	}
@@ -925,6 +954,11 @@ b3CastOutput b3ShapeCastShape( const b3Shape* shape, b3Transform transform, cons
 		case b3_sphereShape:
 			output = b3ShapeCastSphere( &shape->sphere, &localInput );
 			break;
+
+		case b3_voxelShape:
+			output = b3ShapeCastVoxel( shape->voxel, &localInput );
+			break;
+
 		default:
 			return output;
 	}
@@ -956,6 +990,9 @@ bool b3OverlapShape( const b3Shape* shape, b3Transform transform, const b3ShapeP
 
 		case b3_sphereShape:
 			return b3OverlapSphere( &shape->sphere, transform, proxy );
+
+		case b3_voxelShape:
+			return b3OverlapVoxel( shape->voxel, transform, proxy );
 
 		default:
 			B3_ASSERT( false );
@@ -1001,6 +1038,10 @@ int b3CollideMover( b3PlaneResult* planes, int planeCapacity, const b3Shape* sha
 
 		case b3_heightShape:
 			planeCount = b3CollideMoverAndHeightField( planes, planeCapacity, shape->heightField, &localMover );
+			break;
+
+		case b3_voxelShape:
+			planeCount = b3CollideMoverAndVoxel( planes, planeCapacity, shape->voxel, &localMover );
 			break;
 
 		default:
@@ -2314,7 +2355,8 @@ b3TOIOutput b3ShapeTimeOfImpact( b3Shape* shapeA, b3Shape* shapeB, b3Sweep* swee
 		return context.toiOutput;
 	}
 
-	if ( typeA == b3_heightShape || typeA == b3_meshShape )
+	// MineBox3D: voxel terrain offers its exposed faces as triangles, the same one sided test as a mesh
+	if ( typeA == b3_heightShape || typeA == b3_meshShape || typeA == b3_voxelShape )
 	{
 		// todo implement b3MeshTimeOfImpact and b3HeightFieldTimeOfImpact
 		// Note: assuming mesh is static
@@ -2367,6 +2409,10 @@ b3TOIOutput b3ShapeTimeOfImpact( b3Shape* shapeA, b3Shape* shapeB, b3Sweep* swee
 		{
 			b3QueryHeightField( shapeA->heightField, localBounds, b3MeshTimeOfImpactFcn, &context );
 		}
+		else
+		{
+			b3QueryVoxel( shapeA->voxel, localBounds, b3MeshTimeOfImpactFcn, &context );
+		}
 
 		return context.toiOutput;
 	}
@@ -2412,6 +2458,12 @@ uint64_t b3GetShapeUserMaterialId( const b3Shape* shape, int childIndex, int tri
 	if ( shape->materialCount == 0 )
 	{
 		return 0;
+	}
+
+	if ( shape->type == b3_voxelShape )
+	{
+		// MineBox3D: the cell's collider material, from the grid's table
+		return b3GetVoxelMaterial( shape->voxel, triangleIndex, b3GetShapeMaterials( shape ) )->userMaterialId;
 	}
 
 	int materialIndex = 0;

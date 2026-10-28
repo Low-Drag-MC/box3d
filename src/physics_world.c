@@ -476,6 +476,7 @@ void b3DestroyWorld( b3WorldId worldId )
 			if ( contact->flags & b3_simMeshContact )
 			{
 				b3Array_Destroy( contact->meshContact.triangleCache );
+				b3Array_Destroy( contact->meshContact.voxelTriangles );
 			}
 		}
 	}
@@ -1347,6 +1348,9 @@ static bool DrawQueryCallback( int proxyId, uint64_t userData, void* context )
 				case b3_sphereShape:
 					debugShape.sphere = &shape->sphere;
 					shape->userShape = world->createDebugShape( &debugShape, world->userDebugShapeContext );
+					break;
+				case b3_voxelShape:
+					// MineBox3D: no debug shape for voxel terrain, the game draws it
 					break;
 				default:
 					B3_ASSERT( false );
@@ -2330,6 +2334,16 @@ void b3World_StartRecording( b3WorldId worldId, b3Recording* recording )
 		return;
 	}
 
+	// MineBox3D: recordings cannot hold voxel shapes
+	for ( int i = 0; i < world->shapes.count; ++i )
+	{
+		if ( world->shapes.data[i].id != B3_NULL_INDEX && world->shapes.data[i].type == b3_voxelShape )
+		{
+			B3_ASSERT( false );
+			return;
+		}
+	}
+
 	b3StartRecordingIntoBuffer( world, recording );
 }
 
@@ -2989,7 +3003,9 @@ static float RayCastCallback( const b3RayCastInput* input, int proxyId, uint64_t
 		b3ShapeId id = { shapeId + 1, world->worldId, shape->generation };
 		b3Pos point = b3OffsetPos( worldContext->origin, output.point );
 		int materialIndex = b3ClampInt( output.materialIndex, 0, shape->materialCount - 1 );
-		uint64_t userMaterialId = b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
+		// MineBox3D: voxel terrain keeps its materials in the grid, per cell
+		uint64_t userMaterialId = shape->type == b3_voxelShape ? b3GetShapeUserMaterialId( shape, 0, output.triangleIndex )
+															   : b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
 
 		int triangleIndex = output.triangleIndex;
 		int childIndex = output.childIndex;
@@ -3189,7 +3205,9 @@ static float b3ShapeCastCallback( const b3BoxCastInput* input, int proxyId, uint
 	{
 		b3ShapeId id = { shapeId + 1, world->worldId, shape->generation };
 		int materialIndex = b3ClampInt( output.materialIndex, 0, shape->materialCount - 1 );
-		uint64_t userMaterialId = b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
+		// MineBox3D: voxel terrain keeps its materials in the grid, per cell
+		uint64_t userMaterialId = shape->type == b3_voxelShape ? b3GetShapeUserMaterialId( shape, 0, output.triangleIndex )
+															   : b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
 
 		int triangleIndex = output.triangleIndex;
 		int childIndex = output.childIndex;
@@ -4173,6 +4191,16 @@ void b3ValidateContacts( b3World* world )
 					{
 						int triangleIndex = contact->meshContact.triangleCache.data[i].triangleIndex;
 						B3_ASSERT( 0 <= triangleIndex && triangleIndex < triangleCount );
+					}
+				}
+				else if ( shapeA->type == b3_voxelShape )
+				{
+					// MineBox3D: one built triangle per cache entry, keys ascending
+					B3_ASSERT( contact->meshContact.voxelTriangles.count == cacheCount );
+					for ( int i = 1; i < cacheCount; ++i )
+					{
+						B3_ASSERT( contact->meshContact.triangleCache.data[i - 1].triangleIndex <
+								   contact->meshContact.triangleCache.data[i].triangleIndex );
 					}
 				}
 				else

@@ -640,7 +640,10 @@ b3BodyCastResult b3Body_CastRay( b3BodyId bodyId, b3Pos origin, b3Vec3 translati
 		b3ShapeId id = { shape->id + 1, bodyId.world0, shape->generation };
 
 		int materialIndex = b3ClampInt( shapeOutput.materialIndex, 0, shape->materialCount - 1 );
-		uint64_t userMaterialId = b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
+		// MineBox3D: voxel terrain keeps its materials in the grid, per cell
+		uint64_t userMaterialId = shape->type == b3_voxelShape
+									  ? b3GetShapeUserMaterialId( shape, 0, shapeOutput.triangleIndex )
+									  : b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
 
 		result = (b3BodyCastResult){
 			.shapeId = id,
@@ -705,7 +708,10 @@ b3BodyCastResult b3Body_CastShape( b3BodyId bodyId, b3Pos origin, const b3ShapeP
 		// Careful with id, shapeId is the next shape.
 		b3ShapeId id = { shape->id + 1, bodyId.world0, shape->generation };
 		int materialIndex = b3ClampInt( shapeOutput.materialIndex, 0, shape->materialCount - 1 );
-		uint64_t userMaterialId = b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
+		// MineBox3D: voxel terrain keeps its materials in the grid, per cell
+		uint64_t userMaterialId = shape->type == b3_voxelShape
+									  ? b3GetShapeUserMaterialId( shape, 0, shapeOutput.triangleIndex )
+									  : b3GetShapeMaterials( shape )[materialIndex].userMaterialId;
 
 		result = (b3BodyCastResult){
 			.shapeId = id,
@@ -1617,9 +1623,9 @@ void b3Body_SetType( b3BodyId bodyId, b3BodyType type )
 		while ( shapeId != B3_NULL_INDEX )
 		{
 			b3Shape* shape = b3Array_Get( world->shapes, shapeId );
-			if ( shape->type == b3_compoundShape || shape->type == b3_heightShape )
+			if ( shape->type == b3_compoundShape || shape->type == b3_heightShape || shape->type == b3_voxelShape )
 			{
-				// Setting the body type is not supported for bodies with compound shapes
+				// Setting the body type is not supported for bodies with compound shapes. MineBox3D: nor voxel shapes.
 				world->locked = false;
 				return;
 			}

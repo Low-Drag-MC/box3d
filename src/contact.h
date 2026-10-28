@@ -5,6 +5,7 @@
 
 #include "arena_allocator.h"
 #include "container.h"
+#include "math_internal.h"
 
 #include "box3d/collision.h"
 #include "box3d/types.h"
@@ -27,6 +28,7 @@ typedef struct b3TriangleCache
 } b3TriangleCache;
 
 b3DeclareArray( b3TriangleCache );
+b3DeclareArray( b3Triangle );
 
 enum b3ContactFlags
 {
@@ -88,6 +90,10 @@ typedef struct b3MeshContact
 {
 	b3Array( b3TriangleCache ) triangleCache;
 	b3AABB queryBounds;
+
+	// MineBox3D: a voxel shape's candidate triangles, built when the candidates are refreshed, one per
+	// triangleCache entry. Empty for meshes and height fields.
+	b3Array( b3Triangle ) voxelTriangles;
 } b3MeshContact;
 
 typedef struct b3ConvexContact

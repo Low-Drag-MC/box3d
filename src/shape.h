@@ -62,6 +62,8 @@ typedef struct b3Shape
 		b3Mesh mesh;
 		const b3HeightFieldData* heightField;
 		const b3CompoundData* compound;
+		// MineBox3D: borrowed from its b3VoxelGrid
+		const struct b3VoxelSection* voxel;
 	};
 
 } b3Shape;

@@ -137,6 +137,10 @@ void b3InitializeContactRegisters( void )
 		b3AddType( b3_heightShape, b3_sphereShape );
 		b3AddType( b3_heightShape, b3_capsuleShape );
 		b3AddType( b3_heightShape, b3_hullShape );
+		// MineBox3D
+		b3AddType( b3_voxelShape, b3_sphereShape );
+		b3AddType( b3_voxelShape, b3_capsuleShape );
+		b3AddType( b3_voxelShape, b3_hullShape );
 		s_initialized = true;
 	}
 }
@@ -212,7 +216,8 @@ void b3CreateContact( b3World* world, b3Shape* shapeA, b3Shape* shapeB, int chil
 	contact->encodedBodySimA = b3EncodeBodySimIndex( bodyA );
 	contact->encodedBodySimB = b3EncodeBodySimIndex( bodyB );
 
-	if ( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape )
+	// MineBox3D: voxel shapes take the mesh path
+	if ( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape || shapeA->type == b3_voxelShape )
 	{
 		contact->flags |= b3_simMeshContact;
 	}
@@ -434,6 +439,7 @@ void b3DestroyContact( b3World* world, b3Contact* contact, bool wakeBodies )
 	if ( contact->flags & b3_simMeshContact )
 	{
 		b3Array_Destroy( contact->meshContact.triangleCache );
+		b3Array_Destroy( contact->meshContact.voxelTriangles );
 	}
 
 	// Remove contact from the array that owns it
@@ -837,9 +843,9 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 			}
 		}
 	}
-	else if ( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape )
+	else if ( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape || shapeA->type == b3_voxelShape )
 	{
-		// Does this contact touch a mesh or height-field?
+		// Does this contact touch a mesh or height-field? MineBox3D: or voxel terrain
 
 		// Compute mesh manifolds
 		touching = b3ComputeMeshManifolds( world, workerIndex, contact, shapeA, NULL, xfA, shapeB, xfB, isFast, arena );
