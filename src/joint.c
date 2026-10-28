@@ -1353,16 +1353,22 @@ float b3Joint_GetAngularSeparation( b3JointId jointId )
 	b3WorldTransform xfA = b3GetBodyTransform( world, joint->edges[0].bodyId );
 	b3WorldTransform xfB = b3GetBodyTransform( world, joint->edges[1].bodyId );
 
-	// MineBox3D: between the joint frames, as the solver measures it, not the bodies (which differ by the frames' turn)
+	// MineBox3D: between the joint frames, as the solver measures it, not the bodies (which differ by the frames' turn).
+	// Body rotations are integrated without ever flipping sign, so the relative one can be the far way round: take the
+	// near one, or a perfect joint reads 2π for half of every turn.
 	b3Quat relQ = b3InvMulQuat( b3MulQuat( xfA.q, base->localFrameA.q ), b3MulQuat( xfB.q, base->localFrameB.q ) );
+	if ( relQ.s < 0.0f )
+	{
+		relQ = b3NegateQuat( relQ );
+	}
 
 	switch ( joint->type )
 	{
 		case b3_parallelJoint:
 		{
-			// Remove hinge angle
-			relQ.v.z = 0.0f;
-			return b3GetQuatAngle( relQ );
+			// Remove hinge angle. MineBox3D: the swing of the swing-twist split, not zeroing z (which blows up near a half
+			// turn of twist)
+			return b3GetSwingAngle( relQ );
 		}
 
 		case b3_distanceJoint:
@@ -1379,24 +1385,24 @@ float b3Joint_GetAngularSeparation( b3JointId jointId )
 
 		case b3_revoluteJoint:
 		{
+			// MineBox3D: the swing off the hinge axis, plus how far past a limit it is turned (not the whole turn)
 			b3RevoluteJoint* revoluteJoint = &base->revoluteJoint;
+			float swing = b3GetSwingAngle( relQ );
 			if ( revoluteJoint->enableLimit )
 			{
 				float angle = b3GetTwistAngle( relQ );
 				if ( angle < revoluteJoint->lowerAngle )
 				{
-					return b3GetQuatAngle( relQ );
+					return swing + ( revoluteJoint->lowerAngle - angle );
 				}
 
 				if ( revoluteJoint->upperAngle < angle )
 				{
-					return b3GetQuatAngle( relQ );
+					return swing + ( angle - revoluteJoint->upperAngle );
 				}
 			}
 
-			// Remove hinge angle
-			relQ.v.z = 0.0f;
-			return b3GetQuatAngle( relQ );
+			return swing;
 		}
 
 		case b3_sphericalJoint:
