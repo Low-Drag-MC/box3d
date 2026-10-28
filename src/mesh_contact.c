@@ -581,6 +581,64 @@ static bool b3IsFlatFeatureGhost( const b3LocalManifold* m )
 	return flat && b3Dot( m->normal, m->triangleNormal ) < 0.999f;
 }
 
+// MineBox3D: a voxel triangle's edge flags come from the terrain's geometry, real or flat, across cells and
+// sections. A contact on one of its vertices is a ghost unless its normal leans out across a real edge meeting
+// there: leaning only across flat edges it is the corner of a surface that carries on, which the neighbouring
+// triangle touches face on. Happens when a body lies exactly on the seam between two triangles next to a drop,
+// where the triangle under it reports an edge contact and so registers nothing for Box3D's own filter above.
+// vertices in the manifold's frame.
+static bool b3IsVoxelGhost( const b3LocalManifold* m, const b3Vec3* vertices )
+{
+	if ( b3IsFlatFeatureGhost( m ) )
+	{
+		return true;
+	}
+
+	// Edge e runs from vertex e to vertex e + 1
+	int edges[2];
+	switch ( m->feature )
+	{
+		case b3_featureVertex1:
+			edges[0] = 0, edges[1] = 2;
+			break;
+		case b3_featureVertex2:
+			edges[0] = 0, edges[1] = 1;
+			break;
+		case b3_featureVertex3:
+			edges[0] = 1, edges[1] = 2;
+			break;
+		default:
+			return false;
+	}
+
+	if ( b3Dot( m->normal, m->triangleNormal ) >= 0.999f )
+	{
+		return false;
+	}
+
+	const int flatEdges[3] = { b3_flatEdge1, b3_flatEdge2, b3_flatEdge3 };
+	for ( int i = 0; i < 2; ++i )
+	{
+		int e = edges[i];
+		if ( ( m->triangleFlags & flatEdges[e] ) == flatEdges[e] )
+		{
+			continue;
+		}
+
+		b3Vec3 a = vertices[e], b = vertices[( e + 1 ) % 3], c = vertices[( e + 2 ) % 3];
+		b3Vec3 out = b3Cross( b3Sub( b, a ), m->triangleNormal );
+		if ( b3Dot( out, b3Sub( c, a ) ) > 0.0f )
+		{
+			out = b3Neg( out );
+		}
+		if ( b3Dot( m->normal, out ) > 1.0e-3f * b3Length( out ) )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact, const b3Shape* shapeA,
 							 const uint16_t* materialMap, b3WorldTransform xfA, const b3Shape* shapeB, b3WorldTransform xfB,
 							 bool isFast, b3Arena arena )
@@ -632,6 +690,9 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 
 	b3LocalManifold* manifoldBuffer = b3Bump( &arena, triangleCount * sizeof( b3LocalManifold ) );
 	int manifoldCount = 0;
+
+	// MineBox3D: per manifold, whether a voxel triangle's geometry says it is a ghost (b3IsVoxelGhost)
+	bool* voxelGhosts = shapeA->type == b3_voxelShape ? b3Bump( &arena, triangleCount * (int)sizeof( bool ) ) : NULL;
 
 	b3TriangleCache* triangleCaches = meshContact->triangleCache.data;
 
@@ -849,6 +910,10 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 			manifold->i1 = triangle.i1;
 			manifold->i2 = triangle.i2;
 			manifold->i3 = triangle.i3;
+			if ( voxelGhosts != NULL )
+			{
+				voxelGhosts[manifold - manifoldBuffer] = b3IsVoxelGhost( manifold, vertices );
+			}
 
 			if ( manifold->feature == b3_featureTriangleFace || B3_FORCE_GHOST_COLLISIONS )
 			{
@@ -989,8 +1054,10 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 			// one mesh. When the feature hit is an edge (or a vertex between edges) that b3IdentifyEdges
 			// marked flat, the surface carries on coplanar past it, possibly in another mesh, where
 			// this one cannot see it. A contact there that does not push along the triangle's own
-			// normal is a ghost of the edge, the same edges the hull path ignores below.
-			if ( shouldCollide == true && b3IsFlatFeatureGhost( m ) )
+			// normal is a ghost of the edge, the same edges the hull path ignores below. Voxel
+			// triangles also know their vertices' real edges (b3IsVoxelGhost).
+			bool ghost = voxelGhosts != NULL ? voxelGhosts[m - manifoldBuffer] : b3IsFlatFeatureGhost( m );
+			if ( shouldCollide == true && ghost )
 			{
 				shouldCollide = false;
 			}
@@ -1017,8 +1084,8 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 			}
 
 			// MineBox3D: voxel edges are flat by geometry, across sections too, so the edge may be found by
-			// another section's contact this one cannot see
-			if ( shapeA->type == b3_voxelShape && b3IsFlatFeatureGhost( m ) )
+			// another section's contact this one cannot see (b3IsVoxelGhost)
+			if ( voxelGhosts != NULL && voxelGhosts[m - manifoldBuffer] )
 			{
 				continue;
 			}

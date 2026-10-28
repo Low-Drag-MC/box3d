@@ -266,11 +266,17 @@ typedef struct b3VoxelInterval
 	float lower, upper;
 } b3VoxelInterval;
 
-// Does the plane carry on as exposed surface facing the same way right across this edge of rect, along
-// the whole edge? side: 0 the u0 edge, 1 the u1 edge, 2 the v0 edge, 3 the v1 edge.
-static bool b3IsFlatEdge( const b3VoxelSection* section, int x, int y, int z, int d, float w, b3VoxelRect rect, int side )
+// Coverage intervals kept per rectangle side; more than this and the side counts as not flat anywhere
+#define B3_VOXEL_MAX_INTERVALS 64
+
+// Where along this side of rect does the plane carry on as exposed surface facing the same way, right across
+// the side? side: 0 the u0 side, 1 the u1 side, 2 the v0 side, 3 the v1 side. Writes the stretches, merged and
+// sorted, clipped to the side, and returns how many.
+static int b3SideCoverage( const b3VoxelSection* section, int x, int y, int z, int d, float w, b3VoxelRect rect, int side,
+						   b3VoxelInterval* out )
 {
 	const b3VoxelGrid* grid = section->grid;
+	const float e = B3_VOXEL_EPSILON;
 	int axis = d >> 1;
 	bool constantU = side < 2;
 	int acrossAxis = constantU ? ( axis + 1 ) % 3 : ( axis + 2 ) % 3;
@@ -281,7 +287,7 @@ static bool b3IsFlatEdge( const b3VoxelSection* section, int x, int y, int z, in
 
 	int cx = x, cy = y, cz = z;
 	float acrossLine = line;
-	bool inside = positive ? line < 1.0f - B3_VOXEL_EPSILON : line > B3_VOXEL_EPSILON;
+	bool inside = positive ? line < 1.0f - e : line > e;
 	if ( inside == false )
 	{
 		int step = positive ? 1 : -1;
@@ -294,18 +300,18 @@ static bool b3IsFlatEdge( const b3VoxelSection* section, int x, int y, int z, in
 	uint16_t id = b3VoxelCellAt( section, cx, cy, cz );
 	if ( id == 0 )
 	{
-		return false;
+		return 0;
 	}
 
 	const b3VoxelCollider* collider = grid->colliders.data + id;
-	b3VoxelInterval intervals[B3_MAX_VOXEL_BOXES * B3_VOXEL_MAX_RECTS];
-	int intervalCount = 0;
+	b3VoxelInterval raw[B3_VOXEL_MAX_INTERVALS];
+	int rawCount = 0;
 	b3VoxelRect rects[B3_VOXEL_MAX_RECTS];
 
 	for ( int k = 0; k < collider->boxCount; ++k )
 	{
 		const b3VoxelBox* box = grid->boxes.data + collider->boxStart + k;
-		if ( b3AbsFloat( b3BoxFacePlane( box, d ) - w ) > B3_VOXEL_EPSILON )
+		if ( b3AbsFloat( b3BoxFacePlane( box, d ) - w ) > e )
 		{
 			continue;
 		}
@@ -313,47 +319,104 @@ static bool b3IsFlatEdge( const b3VoxelSection* section, int x, int y, int z, in
 		int rectCount = b3ComputeExposure( section, cx, cy, cz, collider, k, d, rects );
 		for ( int i = 0; i < rectCount; ++i )
 		{
+			// Does r cover the strip just across the line? Starting on it, or reaching over it (a rectangle
+			// that the line cuts through, the other piece of a split face)
 			b3VoxelRect r = rects[i];
-			float near = positive ? ( constantU ? r.u0 : r.v0 ) : ( constantU ? r.u1 : r.v1 );
-			if ( b3AbsFloat( near - acrossLine ) > B3_VOXEL_EPSILON )
+			float r0 = constantU ? r.u0 : r.v0;
+			float r1 = constantU ? r.u1 : r.v1;
+			bool across = positive ? ( r0 <= acrossLine + e && r1 > acrossLine + e ) : ( r1 >= acrossLine - e && r0 < acrossLine - e );
+			if ( across == false )
 			{
 				continue;
 			}
 
 			float a = b3MaxFloat( lower, constantU ? r.v0 : r.u0 );
 			float b = b3MinFloat( upper, constantU ? r.v1 : r.u1 );
-			if ( b > a + B3_VOXEL_EPSILON )
+			if ( b > a + e )
 			{
-				intervals[intervalCount++] = (b3VoxelInterval){ a, b };
+				if ( rawCount == B3_VOXEL_MAX_INTERVALS )
+				{
+					return 0;
+				}
+				raw[rawCount++] = (b3VoxelInterval){ a, b };
 			}
 		}
 	}
 
 	// Insertion sort, there are few
-	for ( int i = 1; i < intervalCount; ++i )
+	for ( int i = 1; i < rawCount; ++i )
 	{
-		b3VoxelInterval value = intervals[i];
+		b3VoxelInterval value = raw[i];
 		int j = i - 1;
-		while ( j >= 0 && intervals[j].lower > value.lower )
+		while ( j >= 0 && raw[j].lower > value.lower )
 		{
-			intervals[j + 1] = intervals[j];
+			raw[j + 1] = raw[j];
 			j -= 1;
 		}
-		intervals[j + 1] = value;
+		raw[j + 1] = value;
 	}
 
-	float covered = lower;
-	for ( int i = 0; i < intervalCount; ++i )
+	int count = 0;
+	for ( int i = 0; i < rawCount; ++i )
 	{
-		if ( intervals[i].lower > covered + B3_VOXEL_EPSILON )
+		if ( count > 0 && raw[i].lower <= out[count - 1].upper + e )
 		{
-			return false;
+			out[count - 1].upper = b3MaxFloat( out[count - 1].upper, raw[i].upper );
 		}
-
-		covered = b3MaxFloat( covered, intervals[i].upper );
+		else
+		{
+			out[count++] = raw[i];
+		}
 	}
+	return count;
+}
 
-	return covered >= upper - B3_VOXEL_EPSILON;
+// Is [a, b] inside one of the merged intervals?
+static bool b3IsCovered( const b3VoxelInterval* intervals, int count, float a, float b )
+{
+	for ( int i = 0; i < count; ++i )
+	{
+		if ( intervals[i].lower <= a + B3_VOXEL_EPSILON && intervals[i].upper >= b - B3_VOXEL_EPSILON )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// Adds the ends of the intervals strictly inside (a, b) to cuts, keeping them sorted and unique. False if full.
+static bool b3AddCuts( float* cuts, int* cutCount, int capacity, const b3VoxelInterval* intervals, int count, float a, float b )
+{
+	for ( int i = 0; i < count; ++i )
+	{
+		float ends[2] = { intervals[i].lower, intervals[i].upper };
+		for ( int j = 0; j < 2; ++j )
+		{
+			float c = ends[j];
+			if ( c <= a + B3_VOXEL_EPSILON || c >= b - B3_VOXEL_EPSILON )
+			{
+				continue;
+			}
+
+			int at = 0;
+			while ( at < *cutCount && cuts[at] < c - B3_VOXEL_EPSILON )
+			{
+				at += 1;
+			}
+			if ( at < *cutCount && b3AbsFloat( cuts[at] - c ) <= B3_VOXEL_EPSILON )
+			{
+				continue;
+			}
+			if ( *cutCount == capacity )
+			{
+				return false;
+			}
+			memmove( cuts + at + 1, cuts + at, ( *cutCount - at ) * sizeof( float ) );
+			cuts[at] = c;
+			*cutCount += 1;
+		}
+	}
+	return true;
 }
 
 static inline b3Vec3 b3VoxelFacePoint( int x, int y, int z, int axis, float u, float v, float w )
@@ -373,11 +436,83 @@ static inline bool b3VoxelOverlaps( b3Vec3 lower, b3Vec3 upper, b3AABB bounds )
 		   upper.y >= bounds.lowerBound.y && lower.z <= bounds.upperBound.z && upper.z >= bounds.lowerBound.z;
 }
 
-// Called for every exposed rectangle overlapping the bounds, in feature key order. Return false to stop.
+// Called for every exposed rectangle overlapping the bounds, in feature key order, with which of its sides
+// (u0, u1, v0, v1) are flat when the query asked for them, NULL otherwise. Return false to stop.
 typedef bool b3VoxelRectFcn( const b3VoxelSection* section, int x, int y, int z, int k, int d, int r, float w, b3VoxelRect rect,
-							 void* context );
+							 const bool* flat, void* context );
 
-static void b3QueryVoxelRects( const b3VoxelSection* section, b3AABB bounds, b3VoxelRectFcn* fcn, void* context )
+#define B3_VOXEL_MAX_CUTS 16
+
+// The most pieces one exposed rectangle is cut into; piece numbers are rect * this + piece, the same whatever
+// part of the face a query covers
+#define B3_VOXEL_MAX_PIECES 16
+
+// An exposed rectangle cut where the flatness of its sides changes, so every piece's side is flat all along or
+// not at all: a stone top next to a stair's upper half is flat where the stair continues it and a real edge
+// where the stair drops to its tread. False to stop.
+static bool b3SplitRect( const b3VoxelSection* section, int x, int y, int z, int k, int d, float w, b3VoxelRect rect, int r,
+						 b3VoxelRectFcn* fcn, void* context )
+{
+	int number = r * B3_VOXEL_MAX_PIECES;
+	b3VoxelInterval coverage[4][B3_VOXEL_MAX_INTERVALS];
+	int coverageCount[4];
+	for ( int side = 0; side < 4; ++side )
+	{
+		coverageCount[side] = b3SideCoverage( section, x, y, z, d, w, rect, side, coverage[side] );
+	}
+
+	// Cuts across v come from the u sides, cuts across u from the v sides
+	float vCuts[B3_VOXEL_MAX_CUTS + 2], uCuts[B3_VOXEL_MAX_CUTS + 2];
+	int vCount = 0, uCount = 0;
+	bool fits = b3AddCuts( vCuts, &vCount, B3_VOXEL_MAX_CUTS, coverage[0], coverageCount[0], rect.v0, rect.v1 ) &&
+				b3AddCuts( vCuts, &vCount, B3_VOXEL_MAX_CUTS, coverage[1], coverageCount[1], rect.v0, rect.v1 ) &&
+				b3AddCuts( uCuts, &uCount, B3_VOXEL_MAX_CUTS, coverage[2], coverageCount[2], rect.u0, rect.u1 ) &&
+				b3AddCuts( uCuts, &uCount, B3_VOXEL_MAX_CUTS, coverage[3], coverageCount[3], rect.u0, rect.u1 );
+	if ( fits == false || ( vCount + 1 ) * ( uCount + 1 ) > B3_VOXEL_MAX_PIECES )
+	{
+		// Too many pieces: one rectangle, a side flat only if it is flat all along (may leave a ghost bump)
+		bool flat[4] = {
+			b3IsCovered( coverage[0], coverageCount[0], rect.v0, rect.v1 ),
+			b3IsCovered( coverage[1], coverageCount[1], rect.v0, rect.v1 ),
+			b3IsCovered( coverage[2], coverageCount[2], rect.u0, rect.u1 ),
+			b3IsCovered( coverage[3], coverageCount[3], rect.u0, rect.u1 ),
+		};
+		return fcn( section, x, y, z, k, d, number, w, rect, flat, context );
+	}
+
+	// Bounds of the pieces: the rectangle's own sides with the cuts between
+	float vs[B3_VOXEL_MAX_CUTS + 2], us[B3_VOXEL_MAX_CUTS + 2];
+	vs[0] = rect.v0;
+	memcpy( vs + 1, vCuts, vCount * sizeof( float ) );
+	vs[vCount + 1] = rect.v1;
+	us[0] = rect.u0;
+	memcpy( us + 1, uCuts, uCount * sizeof( float ) );
+	us[uCount + 1] = rect.u1;
+
+	for ( int i = 0; i <= vCount; ++i )
+	{
+		for ( int j = 0; j <= uCount; ++j )
+		{
+			b3VoxelRect piece = { us[j], vs[i], us[j + 1], vs[i + 1] };
+			// A side made by a cut has the same face carrying on past it
+			bool flat[4] = {
+				j > 0 || b3IsCovered( coverage[0], coverageCount[0], piece.v0, piece.v1 ),
+				j < uCount || b3IsCovered( coverage[1], coverageCount[1], piece.v0, piece.v1 ),
+				i > 0 || b3IsCovered( coverage[2], coverageCount[2], piece.u0, piece.u1 ),
+				i < vCount || b3IsCovered( coverage[3], coverageCount[3], piece.u0, piece.u1 ),
+			};
+			if ( fcn( section, x, y, z, k, d, number++, w, piece, flat, context ) == false )
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// split: work out side flatness and cut rectangles where it changes (contacts, debug); queries only need the
+// faces.
+static void b3QueryVoxelRects( const b3VoxelSection* section, b3AABB bounds, bool split, b3VoxelRectFcn* fcn, void* context )
 {
 	int x0 = b3MaxInt( 0, b3VoxelFloor( bounds.lowerBound.x ) );
 	int y0 = b3MaxInt( 0, b3VoxelFloor( bounds.lowerBound.y ) );
@@ -434,7 +569,9 @@ static void b3QueryVoxelRects( const b3VoxelSection* section, b3AABB bounds, b3V
 								continue;
 							}
 
-							if ( fcn( section, x, y, z, k, d, r, w, rects[r], context ) == false )
+							bool more = split ? b3SplitRect( section, x, y, z, k, d, w, rects[r], r, fcn, context )
+											  : fcn( section, x, y, z, k, d, r * B3_VOXEL_MAX_PIECES, w, rects[r], NULL, context );
+							if ( more == false )
 							{
 								return;
 							}
@@ -485,8 +622,9 @@ typedef struct b3VoxelCollectContext
 } b3VoxelCollectContext;
 
 static bool b3CollectRectFcn( const b3VoxelSection* section, int x, int y, int z, int k, int d, int r, float w, b3VoxelRect rect,
-							  void* context )
+							  const bool* flat, void* context )
 {
+	B3_UNUSED( section );
 	b3VoxelCollectContext* collect = context;
 	if ( collect->count + 2 > collect->capacity )
 	{
@@ -496,12 +634,6 @@ static bool b3CollectRectFcn( const b3VoxelSection* section, int x, int y, int z
 			s_warnedTriangles = true;
 		}
 		return false;
-	}
-
-	bool flat[4];
-	for ( int side = 0; side < 4; ++side )
-	{
-		flat[side] = b3IsFlatEdge( section, x, y, z, d, w, rect, side );
 	}
 
 	b3Vec3 vertices[2][3];
@@ -546,7 +678,7 @@ int b3CollectVoxelContactTriangles( const b3VoxelSection* section, b3AABB localB
 									int capacity, b3Arena* arena )
 {
 	b3VoxelCollectContext context = { keys, triangles, capacity, 0 };
-	b3QueryVoxelRects( section, localBounds, b3CollectRectFcn, &context );
+	b3QueryVoxelRects( section, localBounds, true, b3CollectRectFcn, &context );
 
 	int count = context.count;
 	if ( count == 0 )
@@ -602,16 +734,10 @@ typedef struct b3VoxelDebugContext
 } b3VoxelDebugContext;
 
 static bool b3DebugRectFcn( const b3VoxelSection* section, int x, int y, int z, int k, int d, int r, float w, b3VoxelRect rect,
-							void* context )
+							const bool* flat, void* context )
 {
-	B3_UNUSED( k, r );
+	B3_UNUSED( section, k, r );
 	b3VoxelDebugContext* debug = context;
-
-	bool flat[4];
-	for ( int side = 0; side < 4; ++side )
-	{
-		flat[side] = b3IsFlatEdge( section, x, y, z, d, w, rect, side );
-	}
 
 	b3Vec3 vertices[2][3];
 	int sides[2][3];
@@ -650,7 +776,7 @@ int b3VoxelGrid_CollectTriangles( const b3VoxelGrid* grid, int sectionX, int sec
 	}
 
 	b3VoxelDebugContext context = { vertices, flags, capacity, 0 };
-	b3QueryVoxelRects( section, localBounds, b3DebugRectFcn, &context );
+	b3QueryVoxelRects( section, localBounds, true, b3DebugRectFcn, &context );
 	return context.count;
 }
 
@@ -661,9 +787,9 @@ typedef struct b3VoxelQueryContext
 } b3VoxelQueryContext;
 
 static bool b3QueryRectFcn( const b3VoxelSection* section, int x, int y, int z, int k, int d, int r, float w, b3VoxelRect rect,
-							void* context )
+							const bool* flat, void* context )
 {
-	B3_UNUSED( section );
+	B3_UNUSED( section, flat );
 	b3VoxelQueryContext* query = context;
 	b3Vec3 vertices[2][3];
 	int sides[2][3];
@@ -685,7 +811,7 @@ static bool b3QueryRectFcn( const b3VoxelSection* section, int x, int y, int z, 
 void b3QueryVoxel( const b3VoxelSection* section, b3AABB localBounds, b3MeshQueryFcn* fcn, void* context )
 {
 	b3VoxelQueryContext query = { fcn, context };
-	b3QueryVoxelRects( section, localBounds, b3QueryRectFcn, &query );
+	b3QueryVoxelRects( section, localBounds, false, b3QueryRectFcn, &query );
 }
 
 // Ray against the boxes, walking the cells along the ray. A box the ray starts inside or on is passed

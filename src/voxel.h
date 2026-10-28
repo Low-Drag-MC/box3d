@@ -91,14 +91,15 @@ struct b3VoxelGrid
 // Contact and query support, all in the section's local frame: the section body sits at the section's
 // corner with no rotation, cells span [0, 16] on each axis.
 
-// Feature key: cell (12 bits) | box (6) | face (3) | rect (4) | triangle (1). Ascending in cell order.
+// Feature key: cell (12 bits) | box (6) | face (3) | rect (8) | triangle (1). Ascending in cell order. The
+// rect is the exposed rectangle * 16 + the piece it was cut into.
 #define B3_VOXEL_KEY( cell, box, face, rect, triangle )                                                                    \
-	( ( ( cell ) << 14 ) | ( ( box ) << 8 ) | ( ( face ) << 5 ) | ( ( rect ) << 1 ) | ( triangle ) )
-#define B3_VOXEL_KEY_CELL( key ) ( ( key ) >> 14 )
-#define B3_VOXEL_KEY_BOX( key ) ( ( ( key ) >> 8 ) & 63 )
-#define B3_VOXEL_KEY_FACE( key ) ( ( ( key ) >> 5 ) & 7 )
+	( ( ( cell ) << 18 ) | ( ( box ) << 12 ) | ( ( face ) << 9 ) | ( ( rect ) << 1 ) | ( triangle ) )
+#define B3_VOXEL_KEY_CELL( key ) ( ( key ) >> 18 )
+#define B3_VOXEL_KEY_BOX( key ) ( ( ( key ) >> 12 ) & 63 )
+#define B3_VOXEL_KEY_FACE( key ) ( ( ( key ) >> 9 ) & 7 )
 // The rect number reserved for the push out of a body inside a box
-#define B3_VOXEL_RESCUE_RECT 15
+#define B3_VOXEL_RESCUE_RECT 255
 
 // The section's shape on its static body. In shape.c next to the other shape constructors.
 b3ShapeId b3CreateVoxelShape( b3BodyId bodyId, const b3ShapeDef* def, const b3VoxelSection* section );
