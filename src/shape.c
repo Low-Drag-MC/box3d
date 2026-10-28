@@ -1867,6 +1867,13 @@ b3Vec3 b3Shape_GetClosestPoint( b3ShapeId shapeId, b3Vec3 target )
 	}
 
 	b3Shape* shape = b3GetShape( world, shapeId );
+	if ( b3IsConvex( shape->type ) == false )
+	{
+		// The distance query below needs a convex proxy (same rule as b3Body_GetClosestPoint)
+		B3_ASSERT( false );
+		return target;
+	}
+
 	b3Body* body = b3Array_Get( world->bodies, shape->bodyId );
 	// Low level closest point query is a documented float carve-out far from the origin
 	b3Transform transform = b3ToRelativeTransform( b3GetBodyTransformQuick( world, body ), b3Pos_zero );
