@@ -101,8 +101,6 @@ B3_API int b3VoxelGrid_CollectTriangles( const b3VoxelGrid* grid, int sectionX, 
 /// The shape of a section, b3_nullShapeId if it does not exist.
 B3_API b3ShapeId b3VoxelGrid_GetSectionShape( const b3VoxelGrid* grid, int sectionX, int sectionY, int sectionZ );
 
-/// The grid cell a contact point or query result on a voxel shape refers to, from its triangleIndex.
-B3_API bool b3VoxelShape_GetFeatureCell( b3ShapeId shapeId, int triangleIndex, int* x, int* y, int* z );
-
-/// The grid a voxel shape belongs to.
-B3_API b3VoxelGrid* b3VoxelShape_GetGrid( b3ShapeId shapeId );
+/// The grid cell a contact point or query result on one of this grid's shapes refers to, from its triangleIndex. False
+/// for a shape that is not one of the grid's, another world's included (which is not looked at), or no longer exists.
+B3_API bool b3VoxelGrid_GetFeatureCell( const b3VoxelGrid* grid, b3ShapeId shapeId, int triangleIndex, int* x, int* y, int* z );

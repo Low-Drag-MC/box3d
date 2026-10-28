@@ -22,7 +22,8 @@
 // faces either meet exactly or are clearly apart.
 #define B3_VOXEL_EPSILON 1.0e-5f
 
-// The most rectangles one face's exposed part is split into (rect numbers 0 to 14, 15 is the rescue)
+// The most rectangles one face's exposed part is split into. Each may be cut into B3_VOXEL_MAX_PIECES pieces for
+// contacts, numbered rect * 16 + piece: 0 to 239, below the rescue number 255.
 #define B3_VOXEL_MAX_RECTS 15
 
 // How far a body buried in a fully enclosed cell looks for open space along each axis
@@ -449,9 +450,10 @@ typedef bool b3VoxelRectFcn( const b3VoxelSection* section, int x, int y, int z,
 
 // An exposed rectangle cut where the flatness of its sides changes, so every piece's side is flat all along or
 // not at all: a stone top next to a stair's upper half is flat where the stair continues it and a real edge
-// where the stair drops to its tread. False to stop.
+// where the stair drops to its tread. Only pieces overlapping bounds are passed on, numbered as if all were, so the
+// numbers do not depend on the query. False to stop.
 static bool b3SplitRect( const b3VoxelSection* section, int x, int y, int z, int k, int d, float w, b3VoxelRect rect, int r,
-						 b3VoxelRectFcn* fcn, void* context )
+						 b3AABB bounds, b3VoxelRectFcn* fcn, void* context )
 {
 	int number = r * B3_VOXEL_MAX_PIECES;
 	b3VoxelInterval coverage[4][B3_VOXEL_MAX_INTERVALS];
@@ -494,6 +496,15 @@ static bool b3SplitRect( const b3VoxelSection* section, int x, int y, int z, int
 		for ( int j = 0; j <= uCount; ++j )
 		{
 			b3VoxelRect piece = { us[j], vs[i], us[j + 1], vs[i + 1] };
+			b3Vec3 pieceLower = b3VoxelFacePoint( x, y, z, d >> 1, piece.u0, piece.v0, w );
+			b3Vec3 pieceUpper = b3VoxelFacePoint( x, y, z, d >> 1, piece.u1, piece.v1, w );
+			if ( b3VoxelOverlaps( pieceLower, pieceUpper, bounds ) == false )
+			{
+				// Not wanted, and not taking room in a capped candidate list
+				number += 1;
+				continue;
+			}
+
 			// A side made by a cut has the same face carrying on past it
 			bool flat[4] = {
 				j > 0 || b3IsCovered( coverage[0], coverageCount[0], piece.v0, piece.v1 ),
@@ -569,7 +580,7 @@ static void b3QueryVoxelRects( const b3VoxelSection* section, b3AABB bounds, boo
 								continue;
 							}
 
-							bool more = split ? b3SplitRect( section, x, y, z, k, d, w, rects[r], r, fcn, context )
+							bool more = split ? b3SplitRect( section, x, y, z, k, d, w, rects[r], r, bounds, fcn, context )
 											  : fcn( section, x, y, z, k, d, r * B3_VOXEL_MAX_PIECES, w, rects[r], NULL, context );
 							if ( more == false )
 							{
@@ -1241,11 +1252,13 @@ bool b3ComputeVoxelRescueManifold( const b3VoxelSection* section, const b3Shape*
 	b3Vec3 cell = { (float)x, (float)y, (float)z };
 	b3Vec3 q = b3Sub( p, cell );
 
+	// Half open, like the cell: a body pushed one cell boundary at a time can stop on one exactly, and must not then be
+	// in no box at all
 	int boxIndex = -1;
 	for ( int k = 0; k < collider->boxCount; ++k )
 	{
 		const b3VoxelBox* box = grid->boxes.data + collider->boxStart + k;
-		if ( box->lower.x < q.x && q.x < box->upper.x && box->lower.y < q.y && q.y < box->upper.y && box->lower.z < q.z &&
+		if ( box->lower.x <= q.x && q.x < box->upper.x && box->lower.y <= q.y && q.y < box->upper.y && box->lower.z <= q.z &&
 			 q.z < box->upper.z )
 		{
 			boxIndex = k;
@@ -2052,37 +2065,26 @@ b3ShapeId b3VoxelGrid_GetSectionShape( const b3VoxelGrid* grid, int sectionX, in
 	return section != NULL ? section->shapeId : b3_nullShapeId;
 }
 
-static const b3VoxelSection* b3GetVoxelSection( b3ShapeId shapeId )
+bool b3VoxelGrid_GetFeatureCell( const b3VoxelGrid* grid, b3ShapeId shapeId, int triangleIndex, int* x, int* y, int* z )
 {
-	// A destroyed section leaves its shape slot with the old type and pointer until the slot is reused:
-	// an id kept from an earlier query must not reach the freed section
-	if ( b3Shape_IsValid( shapeId ) == false )
-	{
-		return NULL;
-	}
-
-	b3World* world = b3GetWorld( shapeId.world0 );
-	b3Shape* shape = b3Array_Get( world->shapes, shapeId.index1 - 1 );
-	return shape->type == b3_voxelShape ? shape->voxel : NULL;
-}
-
-bool b3VoxelShape_GetFeatureCell( b3ShapeId shapeId, int triangleIndex, int* x, int* y, int* z )
-{
-	const b3VoxelSection* section = b3GetVoxelSection( shapeId );
-	int cell = B3_VOXEL_KEY_CELL( triangleIndex );
-	if ( section == NULL || cell < 0 || cell >= B3_VOXEL_SECTION_CELLS )
+	// Only this grid's world is looked at: another world may belong to another thread. And a destroyed section leaves
+	// its shape slot with the old type and pointer until the slot is reused, so the shape must still exist.
+	if ( shapeId.world0 != grid->worldId.index1 - 1 || b3Shape_IsValid( shapeId ) == false )
 	{
 		return false;
 	}
 
+	b3World* world = b3GetWorld( shapeId.world0 );
+	b3Shape* shape = b3Array_Get( world->shapes, shapeId.index1 - 1 );
+	int cell = B3_VOXEL_KEY_CELL( triangleIndex );
+	if ( shape->type != b3_voxelShape || shape->voxel->grid != grid || cell < 0 || cell >= B3_VOXEL_SECTION_CELLS )
+	{
+		return false;
+	}
+
+	const b3VoxelSection* section = shape->voxel;
 	*x = 16 * section->sx + ( cell & 15 );
 	*z = 16 * section->sz + ( ( cell >> 4 ) & 15 );
 	*y = 16 * section->sy + ( cell >> 8 );
 	return true;
-}
-
-b3VoxelGrid* b3VoxelShape_GetGrid( b3ShapeId shapeId )
-{
-	const b3VoxelSection* section = b3GetVoxelSection( shapeId );
-	return section != NULL ? section->grid : NULL;
 }
