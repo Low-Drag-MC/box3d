@@ -913,6 +913,15 @@ bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact
 			if ( voxelGhosts != NULL )
 			{
 				voxelGhosts[manifold - manifoldBuffer] = b3IsVoxelGhost( manifold, vertices );
+
+				// MineBox3D: an edge or vertex contact within the 0.999 the ghost rules allow of the face normal is a face
+				// contact; kept tilted, its impulse pushes sideways. A body's corner just past the seam of two sections finds
+				// the edge there with a normal a degree off, and the other section's face contact that would have hidden it
+				// (Box3D's found edges) is in another contact. A box sliding 2 m/s over stair tops was turned 40 degrees by it.
+				if ( manifold->feature != b3_featureTriangleFace && b3Dot( manifold->normal, manifold->triangleNormal ) >= 0.999f )
+				{
+					manifold->normal = manifold->triangleNormal;
+				}
 			}
 
 			if ( manifold->feature == b3_featureTriangleFace || B3_FORCE_GHOST_COLLISIONS )
