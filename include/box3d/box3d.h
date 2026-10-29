@@ -1002,6 +1002,10 @@ B3_API b3WorldCastOutput b3Shape_RayCast( b3ShapeId shapeId, b3Pos origin, b3Vec
 B3_API b3WorldCastOutput b3Shape_CastShape( b3ShapeId shapeId, b3Pos origin, const b3ShapeProxy* proxy, b3Vec3 translation,
 											bool canEncroach );
 
+/// MineBox3D: the user material id where a query hit this shape, from the hit's child and triangle index, as the world
+/// queries report it (a mesh triangle's, a height field cell's or a voxel's own material).
+B3_API uint64_t b3Shape_GetUserMaterialId( b3ShapeId shapeId, int childIndex, int triangleIndex );
+
 /// Get a copy of the shape's sphere. Asserts the type is correct.
 B3_API b3Sphere b3Shape_GetSphere( b3ShapeId shapeId );
 

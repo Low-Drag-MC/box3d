@@ -1384,6 +1384,14 @@ b3WorldCastOutput b3Shape_CastShape( b3ShapeId shapeId, b3Pos origin, const b3Sh
 	return output;
 }
 
+// MineBox3D
+uint64_t b3Shape_GetUserMaterialId( b3ShapeId shapeId, int childIndex, int triangleIndex )
+{
+	b3World* world = b3GetWorld( shapeId.world0 );
+	b3Shape* shape = b3GetShape( world, shapeId );
+	return b3GetShapeUserMaterialId( shape, childIndex, triangleIndex );
+}
+
 void b3Shape_SetDensity( b3ShapeId shapeId, float density, bool updateBodyMass )
 {
 	B3_ASSERT( b3IsValidFloat( density ) && density >= 0.0f );
