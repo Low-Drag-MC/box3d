@@ -1261,6 +1261,129 @@ b3WorldCastOutput b3Shape_RayCast( b3ShapeId shapeId, b3Pos origin, b3Vec3 trans
 	return output;
 }
 
+// MineBox3D: b3ShapeCast's encroaching rule for a box mover, on the surfaces rather than the cores, for a pair with a
+// radius (a sphere or capsule shape, or a rounded query). b3ShapeCast's own rule for such a pair lets the query in a
+// linear slop closer at every cast — a box resting on a ball sank into it 5 mm a tick — and from afar stops it a slop
+// inside the surface. Here: touching (surfaces within two slops), along or away is no hit and in stops half a slop
+// short; from afar the cores stop a slop further out than the radii, the surfaces a slop apart.
+static b3WorldCastOutput b3CastRoundedMover( b3Transform transform, b3Pos origin, b3ShapeProxy shapeProxy,
+											 const b3ShapeProxy* proxy, b3Vec3 translation )
+{
+	float linearSlop = B3_LINEAR_SLOP;
+	b3WorldCastOutput output = { 0 };
+	output.triangleIndex = B3_NULL_INDEX;
+
+	// the query in the shape's frame
+	b3Vec3 points[B3_MAX_SHAPE_CAST_POINTS];
+	int count = b3MinInt( proxy->count, B3_MAX_SHAPE_CAST_POINTS );
+	for ( int i = 0; i < count; ++i )
+	{
+		points[i] = b3InvTransformPoint( transform, proxy->points[i] );
+	}
+	b3ShapeProxy query = { points, count, proxy->radius };
+	b3Vec3 delta = b3InvRotateVector( transform.q, translation );
+
+	b3DistanceInput distanceInput = { 0 };
+	distanceInput.proxyA = shapeProxy;
+	distanceInput.proxyB = query;
+	distanceInput.transform = b3Transform_identity;
+	distanceInput.useRadii = true;
+	b3SimplexCache cache = { 0 };
+	b3DistanceOutput start = b3ShapeDistance( &distanceInput, &cache, NULL, 0 );
+
+	if ( start.distance <= 0.0f )
+	{
+		// overlapping: a hit at once with no normal, as b3ShapeCast's initial overlap
+		output.hit = true;
+		output.point = b3OffsetPos( origin, b3TransformPoint( transform, b3Lerp( start.pointA, start.pointB, 0.5f ) ) );
+		return output;
+	}
+
+	if ( start.distance < 2.0f * linearSlop )
+	{
+		float retained = 0.5f * linearSlop;
+		float needed = start.distance - retained;
+		float approach = -b3Dot( delta, start.normal );
+		if ( approach <= b3MaxFloat( needed, 0.0f ) )
+		{
+			return output;
+		}
+		float fraction = needed > 0.0f ? needed / approach : 0.0f;
+		if ( fraction >= 1.0f )
+		{
+			return output;
+		}
+		output.fraction = fraction;
+		output.normal = b3RotateVector( transform.q, start.normal );
+		output.point = b3OffsetPos( origin, b3TransformPoint( transform, start.pointA ) );
+		output.hit = true;
+		return output;
+	}
+
+	b3ShapeCastPairInput pairInput = { 0 };
+	pairInput.proxyA = shapeProxy;
+	pairInput.proxyB = query;
+	pairInput.proxyB.radius += 2.0f * linearSlop;
+	pairInput.transform = b3Transform_identity;
+	pairInput.translationB = delta;
+	pairInput.maxFraction = 1.0f;
+	pairInput.canEncroach = false;
+	b3CastOutput cast = b3ShapeCast( &pairInput );
+	if ( cast.hit == false )
+	{
+		return output;
+	}
+	output.fraction = cast.fraction;
+	output.normal = b3RotateVector( transform.q, cast.normal );
+	output.point = b3OffsetPos( origin, b3TransformPoint( transform, cast.point ) );
+	output.iterations = cast.iterations;
+	output.hit = true;
+	return output;
+}
+
+// MineBox3D: a shape cast against one shape, as b3Body_CastShape does for each of a body's shapes. MineBox3D sweeps
+// Minecraft entities shape by shape so it can leave sensors out (b3Body_CastShape and the world's casts hit them). With
+// canEncroach, a pair with a radius moves by b3CastRoundedMover's rule.
+b3WorldCastOutput b3Shape_CastShape( b3ShapeId shapeId, b3Pos origin, const b3ShapeProxy* proxy, b3Vec3 translation,
+									 bool canEncroach )
+{
+	B3_ASSERT( b3IsValidPosition( origin ) );
+	B3_ASSERT( b3IsValidVec3( translation ) );
+
+	b3World* world = b3GetWorld( shapeId.world0 );
+	b3Shape* shape = b3GetShape( world, shapeId );
+
+	b3Transform transform = b3ToRelativeTransform( b3GetBodyTransform( world, shape->bodyId ), origin );
+
+	if ( canEncroach && b3IsConvex( shape->type ) )
+	{
+		b3ShapeProxy shapeProxy = b3MakeShapeProxy( shape );
+		if ( shapeProxy.radius + proxy->radius > 0.0f )
+		{
+			return b3CastRoundedMover( transform, origin, shapeProxy, proxy, translation );
+		}
+	}
+
+	b3ShapeCastInput input = { 0 };
+	input.proxy = *proxy;
+	input.translation = translation;
+	input.maxFraction = 1.0f;
+	input.canEncroach = canEncroach;
+
+	b3CastOutput local = b3ShapeCastShape( shape, transform, &input );
+	b3WorldCastOutput output;
+	output.normal = local.normal;
+	output.point = b3OffsetPos( origin, local.point );
+	output.fraction = local.fraction;
+	output.iterations = local.iterations;
+	output.triangleIndex = local.triangleIndex;
+	output.childIndex = local.childIndex;
+	output.materialIndex = local.materialIndex;
+	output.hit = local.hit;
+
+	return output;
+}
+
 void b3Shape_SetDensity( b3ShapeId shapeId, float density, bool updateBodyMass )
 {
 	B3_ASSERT( b3IsValidFloat( density ) && density >= 0.0f );

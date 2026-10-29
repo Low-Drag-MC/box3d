@@ -995,6 +995,13 @@ B3_API bool b3Shape_AreHitEventsEnabled( b3ShapeId shapeId );
 /// comes back as a world position, so the cast stays precise far from the world origin.
 B3_API b3WorldCastOutput b3Shape_RayCast( b3ShapeId shapeId, b3Pos origin, b3Vec3 translation );
 
+/// MineBox3D: sweep a query shape against this one shape, the shape-cast counterpart of b3Shape_RayCast. The proxy
+/// points are relative to origin and the hit point comes back as a world position. canEncroach as in b3ShapeCastInput:
+/// a proxy touching the shape without overlapping it hits only moving in, half a linear slop short — measured between
+/// the surfaces for a pair with a radius (a sphere or capsule), where b3ShapeCast's own rule lets it creep in.
+B3_API b3WorldCastOutput b3Shape_CastShape( b3ShapeId shapeId, b3Pos origin, const b3ShapeProxy* proxy, b3Vec3 translation,
+											bool canEncroach );
+
 /// Get a copy of the shape's sphere. Asserts the type is correct.
 B3_API b3Sphere b3Shape_GetSphere( b3ShapeId shapeId );
 
