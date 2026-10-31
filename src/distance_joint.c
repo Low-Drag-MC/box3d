@@ -305,6 +305,19 @@ void b3PrepareDistanceJoint( b3JointSim* base, b3StepContext* context )
 		joint->impulse = 0.0f;
 	}
 
+	// MineBox3D: the limit and the motor act only on a soft rod, each while on, so otherwise they let go of their impulses,
+	// which warm starting would keep applying every sub-step (a taut rope's limit turned off, a rod made rigid)
+	bool soft = joint->enableSpring && ( joint->minLength < joint->maxLength || joint->enableLimit == false );
+	if ( soft == false || joint->enableLimit == false )
+	{
+		joint->lowerImpulse = 0.0f;
+		joint->upperImpulse = 0.0f;
+	}
+	if ( soft == false || joint->enableMotor == false )
+	{
+		joint->motorImpulse = 0.0f;
+	}
+
 	if ( context->enableWarmStarting == false )
 	{
 		joint->impulse = 0.0f;
