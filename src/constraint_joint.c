@@ -314,39 +314,41 @@ static float b3GetDualConeAngle( b3Vec3 xB, b3Vec3 toward, bool swing1, b3Vec3* 
 	return swing1 ? angle : -angle;
 }
 
-// Eberly, "Distance from a Point to an Ellipse, an Ellipsoid, or a Hyperellipsoid": the root s of
-// G(s) = (r0 z0 / (s + r0))² + (z1 / (s + 1))² - 1 in his bracket [z1 - 1, s1]. G falls and is convex there, so Newton
-// from the bracket's left end, where G ≥ 0, climbs to the root without passing it: a few steps where his bisection takes
-// dozens
+// Eberly, "Distance from a Point to an Ellipse, an Ellipsoid, or a Hyperellipsoid": the root of
+// G(t) = (r0 z0 / (t + r0 - 1))² + (z1 / t)² - 1 in his bracket, t = s + 1 of his s so that nothing cancels near the pole
+// t = 0, where the bracket starts (t = z1). G falls and is convex there, so Newton from the left end, where G ≥ 0, climbs to
+// the root without passing it — near the pole by half again a step, then quadratically: a handful of steps where his
+// bisection takes dozens. A z1 of float noise is the caller's to send to the major axis.
 static float b3EllipseRoot( float r0, float z0, float z1, float g )
 {
 	float n0 = r0 * z0;
-	float s1 = g < 0.0f ? 0.0f : sqrtf( n0 * n0 + z1 * z1 ) - 1.0f;
-	float s = z1 - 1.0f;
-	for ( int i = 0; i < 32; ++i )
+	float t1 = g < 0.0f ? 1.0f : sqrtf( n0 * n0 + z1 * z1 );
+	float t = z1;
+	for ( int i = 0; i < 64; ++i )
 	{
-		float a = n0 / ( s + r0 );
-		float b = z1 / ( s + 1.0f );
+		float a = n0 / ( t + r0 - 1.0f );
+		float b = z1 / t;
 		float value = a * a + b * b - 1.0f;
 		if ( value <= 0.0f )
 		{
 			break;
 		}
 
-		float step = value / ( 2.0f * ( a * a / ( s + r0 ) + b * b / ( s + 1.0f ) ) );
-		s = b3MinFloat( s + step, s1 );
-		if ( step <= 1.0e-6f * ( 1.0f + b3AbsFloat( s ) ) )
+		float step = value / ( 2.0f * ( a * a / ( t + r0 - 1.0f ) + b * b / t ) );
+		t = b3MinFloat( t + step, t1 );
+		if ( step <= 1.0e-6f * t )
 		{
 			break;
 		}
 	}
-	return s;
+	return t;
 }
 
-// The nearest point (x0, x1) on the ellipse of semi-axes e0 ≥ e1 to (y0, y1), both in the first quadrant (Eberly)
+// The nearest point (x0, x1) on the ellipse of semi-axes e0 ≥ e1 to (y0, y1), both in the first quadrant (Eberly). A point
+// off the major axis by float noise is on it: the root's bracket would start at its pole.
 static void b3NearestOnEllipse( float e0, float e1, float y0, float y1, float* x0, float* x1 )
 {
-	if ( y1 > 0.0f )
+	if ( y1 > 1.0e-6f * e1 )
 	{
 		if ( y0 > 0.0f )
 		{
@@ -356,9 +358,9 @@ static void b3NearestOnEllipse( float e0, float e1, float y0, float y1, float* x
 			if ( g != 0.0f )
 			{
 				float r0 = ( e0 / e1 ) * ( e0 / e1 );
-				float s = b3EllipseRoot( r0, z0, z1, g );
-				*x0 = r0 * y0 / ( s + r0 );
-				*x1 = y1 / ( s + 1.0f );
+				float t = b3EllipseRoot( r0, z0, z1, g );
+				*x0 = r0 * y0 / ( t + r0 - 1.0f );
+				*x1 = y1 / t;
 				return;
 			}
 
@@ -443,15 +445,17 @@ typedef struct b3SwingRows
 {
 	b3Vec3 coneAxis; // both limited as an ellipse: c within it grows at -coneAxis · w
 	float cone;
+	bool coneOut; // the ellipse's row has nothing to do: out of reach, and it holds no impulse to give up
 	b3Vec3 swing1Axis; // otherwise each swing's angle grows at axis · w
 	float swing1;
 	b3Vec3 swing2Axis;
 	float swing2;
 } b3SwingRows;
 
-// w is B's angular velocity relative to A, reach how long it may carry the swing before the rows are asked again: an
-// ellipse it cannot reach by then gets a lower bound of its distance and no axis (the last one stays), sparing the
-// nearest point — the row would let go either way
+// w is B's angular velocity relative to A, reach how long it may carry the swing before the rows are asked again (0: only
+// how far past counts): an ellipse it cannot reach by then, whose row holds no impulse, is left out — a lower bound of its
+// distance and no axis, the nearest point spared. Its row would push with nothing either way; with an impulse to give up it
+// is asked in full, the last axis being any frame's.
 static b3SwingRows b3GetSwingRows( const b3ConstraintJoint* joint, b3Quat quatA, b3Vec3 xB, b3ConstraintAngles angles, b3Vec3 w,
 								   float reach )
 {
@@ -481,7 +485,7 @@ static b3SwingRows b3GetSwingRows( const b3ConstraintJoint* joint, b3Quat quatA,
 			float q1 = angles.swing1 / limit1;
 			float q2 = angles.swing2 / limit2;
 			float r = sqrtf( q1 * q1 + q2 * q2 );
-			if ( r < 1.0f )
+			if ( r < 1.0f && ( reach == 0.0f || joint->coneImpulse == 0.0f ) )
 			{
 				float gap = ( 1.0f - r ) * b3MinFloat( limit1, limit2 );
 				float speed1 = b3Dot( rate1, w );
@@ -489,6 +493,7 @@ static b3SwingRows b3GetSwingRows( const b3ConstraintJoint* joint, b3Quat quatA,
 				if ( reach * sqrtf( speed1 * speed1 + speed2 * speed2 ) < gap )
 				{
 					rows.cone = gap;
+					rows.coneOut = true;
 					return rows;
 				}
 			}
@@ -1088,7 +1093,8 @@ void b3PrepareConstraintJoint( b3JointSim* base, b3StepContext* context )
 		b3Vec3 v = b3Sub( b3Add( stateB->linearVelocity, b3Cross( stateB->angularVelocity, joint->frameB.p ) ),
 						  b3Add( stateA->linearVelocity, b3Cross( stateA->angularVelocity, armA ) ) );
 		joint->twistSpeed = b3Dot( joint->twistAxis, w );
-		joint->coneSpeed = b3Dot( joint->coneAxis, w );
+		// left out, the ellipse is not reached this step: no axis to measure along, nothing to bounce off
+		joint->coneSpeed = swing.coneOut ? 0.0f : b3Dot( joint->coneAxis, w );
 		joint->swing1Speed = b3Dot( joint->swing1Axis, w );
 		joint->swing2Speed = b3Dot( joint->swing2Axis, w );
 		joint->linearLimitSpeed = b3Dot( joint->linearLimitAxis, v );
@@ -1441,6 +1447,11 @@ static void b3SolveConstraintAngularLimits( b3ConstraintJoint* joint, b3AngularR
 
 	if ( joint->swing1Limited && joint->swing2Limited && s->swingLimitShape == b3_swingEllipse )
 	{
+		if ( swing.coneOut )
+		{
+			// out of reach and holding nothing: the row would push with nothing
+			return;
+		}
 		if ( b3LengthSquared( swing.coneAxis ) > 0.0f )
 		{
 			joint->coneAxis = swing.coneAxis;
