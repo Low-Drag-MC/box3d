@@ -2334,10 +2334,19 @@ void b3World_StartRecording( b3WorldId worldId, b3Recording* recording )
 		return;
 	}
 
-	// MineBox3D: recordings cannot hold voxel shapes
+	// MineBox3D: recordings cannot hold voxel shapes or constraint joints
 	for ( int i = 0; i < world->shapes.count; ++i )
 	{
 		if ( world->shapes.data[i].id != B3_NULL_INDEX && world->shapes.data[i].type == b3_voxelShape )
+		{
+			B3_ASSERT( false );
+			return;
+		}
+	}
+
+	for ( int i = 0; i < world->joints.count; ++i )
+	{
+		if ( world->joints.data[i].jointId != B3_NULL_INDEX && world->joints.data[i].type == b3_constraintJoint )
 		{
 			B3_ASSERT( false );
 			return;

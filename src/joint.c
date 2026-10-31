@@ -110,6 +110,15 @@ b3WheelJointDef b3DefaultWheelJointDef( void )
 	return def;
 }
 
+// MineBox3D: the constraint joint (constraint_joint.c)
+b3ConstraintJointDef b3DefaultConstraintJointDef( void )
+{
+	b3ConstraintJointDef def = { 0 };
+	def.base = b3DefaultJointDef();
+	def.settings = b3DefaultConstraintJointSettings();
+	return def;
+}
+
 b3ExplosionDef b3DefaultExplosionDef( void )
 {
 	b3ExplosionDef def = { 0 };
@@ -731,6 +740,31 @@ b3JointId b3CreateWheelJoint( b3WorldId worldId, const b3WheelJointDef* def )
 	return jointId;
 }
 
+// MineBox3D: the constraint joint (constraint_joint.c)
+b3JointId b3CreateConstraintJoint( b3WorldId worldId, const b3ConstraintJointDef* def )
+{
+	B3_CHECK_JOINT_DEF( def );
+
+	b3World* world = b3GetUnlockedWorldFromId( worldId );
+	if ( world == NULL )
+	{
+		return (b3JointId){ 0 };
+	}
+
+	if ( world->recording != NULL )
+	{
+		// Recording and replay do not know constraint joints
+		B3_ASSERT( false );
+		return (b3JointId){ 0 };
+	}
+
+	b3JointPair pair = b3CreateJoint( world, &def->base, b3_constraintJoint );
+	b3InitConstraintJoint( pair.jointSim, &def->settings );
+
+	b3JointId jointId = { pair.jointSim->jointId + 1, world->worldId, pair.joint->generation };
+	return jointId;
+}
+
 void b3DestroyJointInternal( b3World* world, b3Joint* joint, bool wakeBodies )
 {
 	int jointId = joint->jointId;
@@ -1120,6 +1154,11 @@ void b3GetJointReaction( b3World* world, b3JointSim* sim, float invTimeStep, flo
 		}
 		break;
 
+		// MineBox3D
+		case b3_constraintJoint:
+			b3GetConstraintJointReaction( sim, &linearImpulse, &angularImpulse );
+			break;
+
 		default:
 			break;
 	}
@@ -1161,6 +1200,10 @@ static b3Vec3 b3GetJointConstraintForce( b3World* world, b3Joint* joint )
 		case b3_wheelJoint:
 			return b3GetWheelJointForce( world, base );
 
+		// MineBox3D
+		case b3_constraintJoint:
+			return b3GetConstraintJointForce( world, base );
+
 		default:
 			B3_ASSERT( false );
 			return b3Vec3_zero;
@@ -1199,6 +1242,10 @@ static b3Vec3 b3GetJointConstraintTorque( b3World* world, b3Joint* joint )
 
 		case b3_wheelJoint:
 			return b3GetWheelJointTorque( world, base );
+
+		// MineBox3D
+		case b3_constraintJoint:
+			return b3GetConstraintJointTorque( world, base );
 
 		default:
 			B3_ASSERT( false );
@@ -1338,6 +1385,10 @@ float b3Joint_GetLinearSeparation( b3JointId jointId )
 			return sqrtf( perpendicularSeparation * perpendicularSeparation + limitSeparation * limitSeparation );
 		}
 
+		// MineBox3D
+		case b3_constraintJoint:
+			return b3GetConstraintJointLinearSeparation( world, base );
+
 		default:
 			B3_ASSERT( false );
 			return 0.0f;
@@ -1441,6 +1492,10 @@ float b3Joint_GetAngularSeparation( b3JointId jointId )
 			// MineBox3D: no measure yet is 0, not a failed check: asking is not a mistake
 			return 0.0f;
 
+		// MineBox3D
+		case b3_constraintJoint:
+			return b3GetConstraintJointAngularSeparation( world, base );
+
 		default:
 			B3_ASSERT( false );
 			return 0.0f;
@@ -1529,6 +1584,11 @@ void b3PrepareJoint( b3JointSim* joint, b3StepContext* context )
 			b3PrepareWheelJoint( joint, context );
 			break;
 
+		// MineBox3D
+		case b3_constraintJoint:
+			b3PrepareConstraintJoint( joint, context );
+			break;
+
 		default:
 			B3_ASSERT( false );
 	}
@@ -1571,6 +1631,11 @@ void b3WarmStartJoint( b3JointSim* joint, b3StepContext* context )
 
 		case b3_wheelJoint:
 			b3WarmStartWheelJoint( joint, context );
+			break;
+
+		// MineBox3D
+		case b3_constraintJoint:
+			b3WarmStartConstraintJoint( joint, context );
 			break;
 
 		default:
@@ -1617,6 +1682,11 @@ void b3SolveJoint( b3JointSim* joint, b3StepContext* context, bool useBias )
 
 		case b3_wheelJoint:
 			b3SolveWheelJoint( joint, context, useBias );
+			break;
+
+		// MineBox3D
+		case b3_constraintJoint:
+			b3SolveConstraintJoint( joint, context, useBias );
 			break;
 
 		default:
@@ -1733,6 +1803,11 @@ void b3DrawJoint( b3DebugDraw* draw, b3World* world, b3Joint* joint )
 
 		case b3_wheelJoint:
 			b3DrawWheelJoint( draw, jointSim, transformA, transformB, scale );
+			break;
+
+		// MineBox3D
+		case b3_constraintJoint:
+			b3DrawConstraintJoint( draw, jointSim, transformA, transformB, scale );
 			break;
 
 		default:

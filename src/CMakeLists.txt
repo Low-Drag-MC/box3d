@@ -19,6 +19,7 @@ set(BOX3D_SOURCE_FILES
 	compound.h
 	constraint_graph.c
 	constraint_graph.h
+	constraint_joint.c
 	contact_solver_wide.inl
 	contact_solver.c
 	contact_solver.h

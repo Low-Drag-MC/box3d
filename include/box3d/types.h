@@ -631,6 +631,9 @@ typedef enum b3JointType
 	b3_sphericalJoint,
 	b3_weldJoint,
 	b3_wheelJoint,
+
+	// MineBox3D: a physics asset's joint (b3ConstraintJointDef)
+	b3_constraintJoint,
 } b3JointType;
 
 /// Base joint definition used by all joint types. The local frames are measured from the
@@ -1039,6 +1042,183 @@ typedef struct b3WheelJointDef
 /// Use this to initialize your joint definition
 /// @ingroup wheel_joint
 B3_API b3WheelJointDef b3DefaultWheelJointDef( void );
+
+/// MineBox3D: how one degree of freedom of a constraint joint moves.
+/// @ingroup constraint_joint
+typedef enum b3ConstraintMotion
+{
+	/// Moves freely
+	b3_constraintFree,
+
+	/// Moves within its limit
+	b3_constraintLimited,
+
+	/// Held where the frames put it
+	b3_constraintLocked,
+} b3ConstraintMotion;
+
+/// MineBox3D: the shape the two swing limits make together when both are limited.
+/// @ingroup constraint_joint
+typedef enum b3SwingLimitShape
+{
+	/// An elliptical cone: swinging diagonally reaches no further than the ellipse through both limits
+	b3_swingEllipse,
+
+	/// Each swing limited on its own: swinging diagonally reaches both limits at once (UE's linear joint solver)
+	b3_swingPyramid,
+} b3SwingLimitShape;
+
+/// MineBox3D: how the angular drive of a constraint joint pulls frame B towards its target orientation.
+/// @ingroup constraint_joint
+typedef enum b3AngularDriveMode
+{
+	/// The slerp drive along the shortest turn to the target. It drives nothing while any angle is locked (UE).
+	b3_angularDriveSlerp,
+
+	/// The twist drive and the swing drive, each with its own settings
+	b3_angularDriveTwistSwing,
+} b3AngularDriveMode;
+
+/// MineBox3D: a spring and damper, for a soft limit or a drive.
+/// @ingroup constraint_joint
+typedef struct b3ConstraintSpring
+{
+	/// Stiffness: 1/s² in acceleration mode, N/m or N·m/rad otherwise. Zero for no spring.
+	float stiffness;
+
+	/// Damping: 1/s in acceleration mode, N·s/m or N·m·s/rad otherwise. Zero for no damper.
+	float damping;
+
+	/// Acceleration mode: the spring moves any mass alike, its numbers per unit of mass. Otherwise a physical spring,
+	/// which heavier bodies follow more slowly.
+	bool accelerationMode;
+} b3ConstraintSpring;
+
+/// MineBox3D: a drive of a constraint joint, towards a target position, a target velocity or both.
+/// @ingroup constraint_joint
+typedef struct b3ConstraintDrive
+{
+	/// Pull towards the target position, by the spring's stiffness
+	bool positionDrive;
+
+	/// Pull towards the target velocity, by the spring's damping
+	bool velocityDrive;
+
+	/// The spring and damper
+	b3ConstraintSpring spring;
+
+	/// The most force (N) or torque (N·m) it uses along each of its axes; zero for no limit (UE, unlike Box3D's motors)
+	float maxForce;
+} b3ConstraintDrive;
+
+/// MineBox3D: how a limit of a constraint joint gives when reached (UE's FConstraintBaseParams).
+/// @ingroup constraint_joint
+typedef struct b3ConstraintLimitResponse
+{
+	/// A soft limit is pushed back by its spring once passed; a hard one stops it there
+	bool soft;
+
+	/// The soft limit's spring and damper
+	b3ConstraintSpring spring;
+
+	/// How much of its speed a hard limit gives back when hit: 0 stops it, 1 bounces it back as fast
+	float restitution;
+} b3ConstraintLimitResponse;
+
+/// MineBox3D: everything a constraint joint does besides its bodies and frames — what changing a profile swaps
+/// (b3ConstraintJoint_SetSettings).
+///
+/// Frame A is the parent's and frame B the child's. Frame B's x axis is the twist axis; swing 1 turns about frame A's z
+/// axis, swing 2 about its y axis. Angles are in radians, lengths in metres. Linear motion is frame B's anchor measured
+/// along frame A's axes.
+/// @ingroup constraint_joint
+typedef struct b3ConstraintJointSettings
+{
+	/// Motion along frame A's x, y and z axes
+	b3ConstraintMotion linearMotionX;
+	b3ConstraintMotion linearMotionY;
+	b3ConstraintMotion linearMotionZ;
+
+	/// How far the anchor may move along the limited axes together: within a sphere, a circle or a band
+	float linearLimit;
+	b3ConstraintLimitResponse linearLimitResponse;
+
+	/// Twist about frame B's x axis
+	b3ConstraintMotion twistMotion;
+
+	/// Swing 1, about frame A's z axis
+	b3ConstraintMotion swing1Motion;
+
+	/// Swing 2, about frame A's y axis
+	b3ConstraintMotion swing2Motion;
+
+	/// The twist range, lower to upper; within ±0.99π
+	float lowerTwistLimit;
+	float upperTwistLimit;
+
+	/// The swing limits, each a half angle either way; up to 0.97π
+	float swing1Limit;
+	float swing2Limit;
+
+	/// The shape the swings make when both are limited
+	b3SwingLimitShape swingLimitShape;
+
+	b3ConstraintLimitResponse twistLimitResponse;
+	b3ConstraintLimitResponse swingLimitResponse;
+
+	/// Drives along frame A's x, y and z axes, towards the targets below
+	b3ConstraintDrive linearDriveX;
+	b3ConstraintDrive linearDriveY;
+	b3ConstraintDrive linearDriveZ;
+
+	/// Where the linear drives pull frame B's anchor, in frame A
+	b3Vec3 linearPositionTarget;
+
+	/// How fast the linear drives move it, in frame A
+	b3Vec3 linearVelocityTarget;
+
+	/// The angular drives turn frame B about its own x, y and z axes: slerp all three alike; twist and swing the twist
+	/// about x and the swings about z (swing 1) and y (swing 2). A drive on a locked angle does nothing.
+	b3AngularDriveMode angularDriveMode;
+	b3ConstraintDrive slerpDrive;
+	b3ConstraintDrive twistDrive;
+	b3ConstraintDrive swingDrive;
+
+	/// The orientation the angular drive pulls frame B towards, relative to frame A
+	b3Quat angularOrientationTarget;
+
+	/// The angular velocity it drives towards, frame B relative to frame A, rad/s. Slerp: a vector in frame A. Twist and
+	/// swing: x the twist's rate, y swing 2's, z swing 1's.
+	b3Vec3 angularVelocityTarget;
+
+	/// Scales the parent's inverse mass for this joint alone: 1 as normal, 0 for the parent unmoved by the child
+	float parentInverseMassScale;
+
+	/// As UE's mass conditioning: for this joint each body's inertia is evened out to within 1:5 between its axes, and the
+	/// parent counts as no lighter than a fifth of the child. Steadier chains of very different bodies.
+	bool massConditioning;
+} b3ConstraintJointSettings;
+
+/// MineBox3D: a constraint joint, the joints of a physics asset: each of the six degrees of freedom free, limited or
+/// locked, soft limits, linear and angular drives. Body A is the parent, body B the child.
+/// @ingroup constraint_joint
+typedef struct b3ConstraintJointDef
+{
+	/// Base joint definition
+	b3JointDef base;
+
+	/// What the joint does
+	b3ConstraintJointSettings settings;
+} b3ConstraintJointDef;
+
+/// MineBox3D: a ball and socket: the anchors locked together, every angle free with 45° limits ready to turn on, no
+/// drives, mass conditioning on (UE's defaults).
+/// @ingroup constraint_joint
+B3_API b3ConstraintJointSettings b3DefaultConstraintJointSettings( void );
+
+/// MineBox3D: use this to initialize your joint definition
+/// @ingroup constraint_joint
+B3_API b3ConstraintJointDef b3DefaultConstraintJointDef( void );
 
 /// The explosion definition is used to configure options for explosions. Explosions
 /// consider shape geometry when computing the impulse.

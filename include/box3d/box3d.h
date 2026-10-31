@@ -1804,6 +1804,38 @@ B3_API float b3WheelJoint_GetSteeringTorque( b3JointId jointId );
 
 /**@}*/ // wheel_joint
 
+/**
+ * @defgroup constraint_joint Constraint Joint
+ * MineBox3D: a physics asset's joint, Unreal's constraint: each degree of freedom free, limited or locked, soft limits,
+ * linear and angular drives. Not recorded: a world recording refuses one.
+ * @{
+ */
+
+/// Create a constraint joint
+/// @see b3ConstraintJointDef for details
+B3_API b3JointId b3CreateConstraintJoint( b3WorldId worldId, const b3ConstraintJointDef* def );
+
+/// Swap everything the joint does at once, as changing a constraint profile does. Keeps what the solver has learned of
+/// the parts that did not change.
+B3_API void b3ConstraintJoint_SetSettings( b3JointId jointId, const b3ConstraintJointSettings* settings );
+
+/// What the joint does now
+B3_API b3ConstraintJointSettings b3ConstraintJoint_GetSettings( b3JointId jointId );
+
+/// Move the linear drives' targets: a position and a velocity, in frame A
+B3_API void b3ConstraintJoint_SetLinearDriveTarget( b3JointId jointId, b3Vec3 position, b3Vec3 velocity );
+
+/// Move the angular drive's targets: frame B's orientation relative to frame A, and an angular velocity in frame A
+B3_API void b3ConstraintJoint_SetAngularDriveTarget( b3JointId jointId, b3Quat orientation, b3Vec3 angularVelocity );
+
+/// The joint's angles now, as its limits measure them: twist, swing 1 and swing 2, radians
+B3_API b3Vec3 b3ConstraintJoint_GetAngles( b3JointId jointId );
+
+/// Frame B's anchor relative to frame A's, along frame A's axes, metres
+B3_API b3Vec3 b3ConstraintJoint_GetLinearOffset( b3JointId jointId );
+
+/**@}*/ // constraint_joint
+
 /**@}*/ // joint
 
 /**

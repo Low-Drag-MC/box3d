@@ -304,6 +304,57 @@ typedef struct b3WheelJoint
 	bool enableSteeringMotor;
 } b3WheelJoint;
 
+// MineBox3D: a physics asset's joint (constraint_joint.c). The impulses each lie along the direction kept beside them, the
+// one they were last applied along: warm starting applies them there again.
+typedef struct b3ConstraintJoint
+{
+	b3ConstraintJointSettings settings;
+
+	b3Vec3 linearLockImpulse;	// along frame A's x, y, z
+	float linearLimitImpulse;	// along -linearLimitAxis
+	b3Vec3 linearDriveImpulse;	// along frame A's x, y, z
+	b3Vec3 angularLockImpulse;	// all three locked: a world vector; otherwise along lockAxes
+	float lowerTwistImpulse;	// along twistAxis
+	float upperTwistImpulse;	// along -twistAxis
+	float coneImpulse;			// along -coneAxis
+	float lowerSwing1Impulse;	// along swing1Axis
+	float upperSwing1Impulse;	// along -swing1Axis
+	float lowerSwing2Impulse;	// along swing2Axis
+	float upperSwing2Impulse;	// along -swing2Axis
+	b3Vec3 angularDriveImpulse; // along frame B's x, y, z
+
+	b3Quat linearQuat; // frame A's rotation where the linear impulses were applied
+	b3Quat driveQuat;  // frame B's rotation where the angular drive's were
+	b3Vec3 lockAxes[3]; // the lock rows of twist, swing 2 and swing 1
+	b3Vec3 twistAxis;
+	b3Vec3 coneAxis;
+	b3Vec3 swing1Axis; // frame A's z, or the dual cone's
+	b3Vec3 swing2Axis; // frame A's y, or the dual cone's
+	b3Vec3 linearLimitAxis;
+
+	// how fast each hard limit's row moved at the start of the step, for restitution
+	float twistSpeed;
+	float coneSpeed;
+	float swing1Speed;
+	float swing2Speed;
+	float linearLimitSpeed;
+
+	int indexA;
+	int indexB;
+	b3Transform frameA;
+	b3Transform frameB;
+	b3Vec3 deltaCenter;
+	b3Matrix3 rotationMass;
+
+	// the motions in effect, a hard limit of nothing locked; bits x, y, z (angular: twist, swing 2, swing 1)
+	uint8_t linearLocked;
+	uint8_t linearLimited;
+	uint8_t angularLocked;
+	bool twistLimited;
+	bool swing1Limited;
+	bool swing2Limited;
+} b3ConstraintJoint;
+
 /// The base joint class. Joints are used to constraint two bodies together in
 /// various fashions. Some joints also feature limits and motors.
 typedef struct b3JointSim
@@ -342,6 +393,7 @@ typedef struct b3JointSim
 		b3PrismaticJoint prismaticJoint;
 		b3WeldJoint weldJoint;
 		b3WheelJoint wheelJoint;
+		b3ConstraintJoint constraintJoint; // MineBox3D
 	};
 } b3JointSim;
 
@@ -413,6 +465,18 @@ void b3DrawRevoluteJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform 
 void b3DrawSphericalJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform transformA, b3WorldTransform transformB, float scale );
 void b3DrawWeldJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform transformA, b3WorldTransform transformB, float scale );
 void b3DrawWheelJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform transformA, b3WorldTransform transformB, float scale );
+
+// MineBox3D: the constraint joint (constraint_joint.c)
+void b3InitConstraintJoint( b3JointSim* base, const b3ConstraintJointSettings* settings );
+b3Vec3 b3GetConstraintJointForce( b3World* world, b3JointSim* base );
+b3Vec3 b3GetConstraintJointTorque( b3World* world, b3JointSim* base );
+float b3GetConstraintJointLinearSeparation( b3World* world, b3JointSim* base );
+float b3GetConstraintJointAngularSeparation( b3World* world, b3JointSim* base );
+void b3GetConstraintJointReaction( b3JointSim* base, float* linearImpulse, float* angularImpulse );
+void b3PrepareConstraintJoint( b3JointSim* base, b3StepContext* context );
+void b3WarmStartConstraintJoint( b3JointSim* base, b3StepContext* context );
+void b3SolveConstraintJoint( b3JointSim* base, b3StepContext* context, bool useBias );
+void b3DrawConstraintJoint( b3DebugDraw* draw, b3JointSim* base, b3WorldTransform transformA, b3WorldTransform transformB, float scale );
 
 // K = [(1/m1 + 1/m2) * eye(2) - skew(r1) * invI1 * skew(r1) - skew(r2) * invI2 * skew(r2)]
 static inline b3Vec3 b3SolvePointConstraint( float mA, float mB, b3Matrix3 iA, b3Matrix3 iB, b3Vec3 rA, b3Vec3 rB, b3Vec3 rhs )
