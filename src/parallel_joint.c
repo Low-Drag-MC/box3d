@@ -116,6 +116,13 @@ void b3PrepareParallelJoint( b3JointSim* base, b3StepContext* context )
 
 	joint->softness = b3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
+	// MineBox3D: the solve skips a joint of no max torque and holds still one of zero hertz, so it lets go of its impulse,
+	// which warm starting would otherwise keep applying every sub-step
+	if ( joint->maxTorque == 0.0f || joint->hertz == 0.0f )
+	{
+		joint->perpImpulse = (b3Vec2){ 0.0f, 0.0f };
+	}
+
 	if ( context->enableWarmStarting == false )
 	{
 		joint->perpImpulse = (b3Vec2){ 0.0f, 0.0f };
