@@ -226,6 +226,25 @@ void b3PrepareMotorJoint( b3JointSim* base, b3StepContext* context )
 	joint->linearSpring = b3MakeSoft( joint->linearHertz, joint->linearDampingRatio, context->h );
 	joint->angularSpring = b3MakeSoft( joint->angularHertz, joint->angularDampingRatio, context->h );
 
+	// MineBox3D: a part the solve skips (no max, or a spring of no hertz) lets go of its impulse, which warm starting
+	// would otherwise keep applying every sub-step
+	if ( joint->maxSpringTorque == 0.0f || joint->angularHertz == 0.0f )
+	{
+		joint->angularSpringImpulse = b3Vec3_zero;
+	}
+	if ( joint->maxVelocityTorque == 0.0f )
+	{
+		joint->angularVelocityImpulse = b3Vec3_zero;
+	}
+	if ( joint->maxSpringForce == 0.0f || joint->linearHertz == 0.0f )
+	{
+		joint->linearSpringImpulse = b3Vec3_zero;
+	}
+	if ( joint->maxVelocityForce == 0.0f )
+	{
+		joint->linearVelocityImpulse = b3Vec3_zero;
+	}
+
 	joint->angularMass = b3InvertMatrix( invInertiaSum );
 
 	if ( context->enableWarmStarting == false )
