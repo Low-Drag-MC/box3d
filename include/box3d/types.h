@@ -1107,7 +1107,8 @@ typedef struct b3ConstraintDrive
 	/// The spring and damper
 	b3ConstraintSpring spring;
 
-	/// The most force (N) or torque (N·m) it uses along each of its axes; zero for no limit (UE, unlike Box3D's motors)
+	/// The most force (N) or torque (N·m) it uses along each of its axes; zero for no limit (UE, unlike Box3D's motors).
+	/// In acceleration mode per unit of the axis's mass, like the spring (UE's default solver)
 	float maxForce;
 } b3ConstraintDrive;
 

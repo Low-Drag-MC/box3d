@@ -38,8 +38,8 @@
 #define B3_CONSTRAINT_MAX_SWING ( 0.97f * B3_PI )
 
 // Swung this far, frame B's x axis this close to frame A's -x, the twist and the swing about each axis are undefined: their
-// rows let go (Chaos drops them past 176°)
-#define B3_CONSTRAINT_SINGULAR_DOT ( -0.995f )
+// rows let go (Chaos's p.Chaos.Joint.DegenerateRotationLimit, cos 176°, beyond the widest swing limit)
+#define B3_CONSTRAINT_SINGULAR_DOT ( -0.998f )
 
 // UE's smallest angular limit (FPBDJointSettings::Sanitize): a hard limit below it locks, a soft one is held at it
 #define B3_CONSTRAINT_MIN_ANGLE 0.01f
@@ -315,33 +315,27 @@ static float b3GetDualConeAngle( b3Vec3 xB, b3Vec3 toward, bool swing1, b3Vec3* 
 }
 
 // Eberly, "Distance from a Point to an Ellipse, an Ellipsoid, or a Hyperellipsoid": the root s of
-// (r0 z0 / (s + r0))² + (z1 / (s + 1))² = 1 by bisection
+// G(s) = (r0 z0 / (s + r0))² + (z1 / (s + 1))² - 1 in his bracket [z1 - 1, s1]. G falls and is convex there, so Newton
+// from the bracket's left end, where G ≥ 0, climbs to the root without passing it: a few steps where his bisection takes
+// dozens
 static float b3EllipseRoot( float r0, float z0, float z1, float g )
 {
 	float n0 = r0 * z0;
-	float s0 = z1 - 1.0f;
 	float s1 = g < 0.0f ? 0.0f : sqrtf( n0 * n0 + z1 * z1 ) - 1.0f;
-	float s = 0.0f;
-	for ( int i = 0; i < 64; ++i )
+	float s = z1 - 1.0f;
+	for ( int i = 0; i < 32; ++i )
 	{
-		s = 0.5f * ( s0 + s1 );
-		if ( s == s0 || s == s1 )
+		float a = n0 / ( s + r0 );
+		float b = z1 / ( s + 1.0f );
+		float value = a * a + b * b - 1.0f;
+		if ( value <= 0.0f )
 		{
 			break;
 		}
 
-		float ratio0 = n0 / ( s + r0 );
-		float ratio1 = z1 / ( s + 1.0f );
-		g = ratio0 * ratio0 + ratio1 * ratio1 - 1.0f;
-		if ( g > 0.0f )
-		{
-			s0 = s;
-		}
-		else if ( g < 0.0f )
-		{
-			s1 = s;
-		}
-		else
+		float step = value / ( 2.0f * ( a * a / ( s + r0 ) + b * b / ( s + 1.0f ) ) );
+		s = b3MinFloat( s + step, s1 );
+		if ( step <= 1.0e-6f * ( 1.0f + b3AbsFloat( s ) ) )
 		{
 			break;
 		}
@@ -455,7 +449,11 @@ typedef struct b3SwingRows
 	float swing2;
 } b3SwingRows;
 
-static b3SwingRows b3GetSwingRows( const b3ConstraintJoint* joint, b3Quat quatA, b3Vec3 xB, b3ConstraintAngles angles )
+// w is B's angular velocity relative to A, reach how long it may carry the swing before the rows are asked again: an
+// ellipse it cannot reach by then gets a lower bound of its distance and no axis (the last one stays), sparing the
+// nearest point — the row would let go either way
+static b3SwingRows b3GetSwingRows( const b3ConstraintJoint* joint, b3Quat quatA, b3Vec3 xB, b3ConstraintAngles angles, b3Vec3 w,
+								   float reach )
 {
 	const b3ConstraintJointSettings* s = &joint->settings;
 	b3SwingRows rows = { 0 };
@@ -478,6 +476,23 @@ static b3SwingRows b3GetSwingRows( const b3ConstraintJoint* joint, b3Quat quatA,
 		}
 		else
 		{
+			// the ellipse is a norm's unit ball, so a point at r of it is at least (1 - r) times the smaller semi-axis inside,
+			// and the swing's point moves no faster than |(rate1 · w, rate2 · w)|
+			float q1 = angles.swing1 / limit1;
+			float q2 = angles.swing2 / limit2;
+			float r = sqrtf( q1 * q1 + q2 * q2 );
+			if ( r < 1.0f )
+			{
+				float gap = ( 1.0f - r ) * b3MinFloat( limit1, limit2 );
+				float speed1 = b3Dot( rate1, w );
+				float speed2 = b3Dot( rate2, w );
+				if ( reach * sqrtf( speed1 * speed1 + speed2 * speed2 ) < gap )
+				{
+					rows.cone = gap;
+					return rows;
+				}
+			}
+
 			// UE's elliptical cone: along the ellipse's normal at the nearest point
 			float n1, n2;
 			rows.cone = b3GetEllipseDistance( angles.swing1, angles.swing2, limit1, limit2, &n1, &n2 );
@@ -780,15 +795,25 @@ b3Vec3 b3ConstraintJoint_GetLinearOffset( b3JointId jointId )
 	return b3InvRotateVector( quatA, separation );
 }
 
-// All the impulses as world vectors, along the directions they were last applied
-static void b3GetConstraintImpulses( const b3ConstraintJoint* joint, b3Vec3* linear, b3Vec3* angular )
+// The linear impulse as world vectors, along the directions it was last applied, in two: the drives', which push at A's
+// anchor, and the limit's and locks', which push at B's on both bodies (UE's lever arms)
+static void b3GetConstraintLinearImpulses( const b3ConstraintJoint* joint, b3Vec3* drive, b3Vec3* held )
 {
 	b3Vec3 xA = b3RotateVector( joint->linearQuat, b3Vec3_axisX );
 	b3Vec3 yA = b3RotateVector( joint->linearQuat, b3Vec3_axisY );
 	b3Vec3 zA = b3RotateVector( joint->linearQuat, b3Vec3_axisZ );
-	b3Vec3 sum = b3Add( joint->linearLockImpulse, joint->linearDriveImpulse );
-	b3Vec3 p = b3Blend3( sum.x, xA, sum.y, yA, sum.z, zA );
-	*linear = b3MulSub( p, joint->linearLimitImpulse, joint->linearLimitAxis );
+	b3Vec3 d = joint->linearDriveImpulse;
+	b3Vec3 lock = joint->linearLockImpulse;
+	*drive = b3Blend3( d.x, xA, d.y, yA, d.z, zA );
+	*held = b3MulSub( b3Blend3( lock.x, xA, lock.y, yA, lock.z, zA ), joint->linearLimitImpulse, joint->linearLimitAxis );
+}
+
+// All the impulses as world vectors, along the directions they were last applied
+static void b3GetConstraintImpulses( const b3ConstraintJoint* joint, b3Vec3* linear, b3Vec3* angular )
+{
+	b3Vec3 pull, held;
+	b3GetConstraintLinearImpulses( joint, &pull, &held );
+	*linear = b3Add( pull, held );
 
 	b3Vec3 a;
 	if ( joint->angularLocked == B3_LOCK_ALL )
@@ -899,7 +924,8 @@ float b3GetConstraintJointAngularSeparation( b3World* world, b3JointSim* base )
 		sum += b3MaxFloat( 0.0f, angles.twist - s->upperTwistLimit );
 	}
 
-	b3SwingRows swing = b3GetSwingRows( joint, quatA, xB, angles );
+	// only how far past counts, so no reach
+	b3SwingRows swing = b3GetSwingRows( joint, quatA, xB, angles, b3Vec3_zero, 0.0f );
 	if ( joint->swing1Limited && joint->swing2Limited && s->swingLimitShape == b3_swingEllipse )
 	{
 		sum += b3MaxFloat( 0.0f, -swing.cone );
@@ -987,7 +1013,13 @@ void b3PrepareConstraintJoint( b3JointSim* base, b3StepContext* context )
 		joint->twistAxis = b3MulSV( 1.0f / ( 1.0f + xDot ), b3Add( xA, xB ) );
 	}
 
-	b3SwingRows swing = b3GetSwingRows( joint, quatA, xB, b3GetConstraintAngles( relQ ) );
+	b3BodyState dummyState = b3_identityBodyState;
+	b3BodyState* stateA = joint->indexA == B3_NULL_INDEX ? &dummyState : context->states + joint->indexA;
+	b3BodyState* stateB = joint->indexB == B3_NULL_INDEX ? &dummyState : context->states + joint->indexB;
+	b3Vec3 w = b3Sub( stateB->angularVelocity, stateA->angularVelocity );
+
+	// a whole step's reach, so a limit hit this step bounces along its own normal
+	b3SwingRows swing = b3GetSwingRows( joint, quatA, xB, b3GetConstraintAngles( relQ ), w, context->dt );
 	if ( b3LengthSquared( swing.coneAxis ) > 0.0f )
 	{
 		joint->coneAxis = swing.coneAxis;
@@ -1051,12 +1083,10 @@ void b3PrepareConstraintJoint( b3JointSim* base, b3StepContext* context )
 	if ( s->linearLimitResponse.restitution > 0.0f || s->twistLimitResponse.restitution > 0.0f ||
 		 s->swingLimitResponse.restitution > 0.0f )
 	{
-		b3BodyState dummyState = b3_identityBodyState;
-		b3BodyState* stateA = joint->indexA == B3_NULL_INDEX ? &dummyState : context->states + joint->indexA;
-		b3BodyState* stateB = joint->indexB == B3_NULL_INDEX ? &dummyState : context->states + joint->indexB;
-		b3Vec3 w = b3Sub( stateB->angularVelocity, stateA->angularVelocity );
+		// the limit's row turns with A about B's anchor
+		b3Vec3 armA = b3Add( joint->frameB.p, joint->deltaCenter );
 		b3Vec3 v = b3Sub( b3Add( stateB->linearVelocity, b3Cross( stateB->angularVelocity, joint->frameB.p ) ),
-						  b3Add( stateA->linearVelocity, b3Cross( stateA->angularVelocity, joint->frameA.p ) ) );
+						  b3Add( stateA->linearVelocity, b3Cross( stateA->angularVelocity, armA ) ) );
 		joint->twistSpeed = b3Dot( joint->twistAxis, w );
 		joint->coneSpeed = b3Dot( joint->coneAxis, w );
 		joint->swing1Speed = b3Dot( joint->swing1Axis, w );
@@ -1100,12 +1130,17 @@ void b3WarmStartConstraintJoint( b3JointSim* base, b3StepContext* context )
 
 	b3Vec3 rA = b3RotateVector( stateA->deltaRotation, joint->frameA.p );
 	b3Vec3 rB = b3RotateVector( stateB->deltaRotation, joint->frameB.p );
+	b3Vec3 separation =
+		b3Add( b3Add( b3Sub( stateB->deltaPosition, stateA->deltaPosition ), b3Sub( rB, rA ) ), joint->deltaCenter );
 
 	b3Vec3 linearImpulse, angularImpulse;
 	b3GetConstraintImpulses( joint, &linearImpulse, &angularImpulse );
+	b3Vec3 driveImpulse, heldImpulse;
+	b3GetConstraintLinearImpulses( joint, &driveImpulse, &heldImpulse );
+	b3Vec3 momentA = b3Add( b3Cross( rA, driveImpulse ), b3Cross( b3Add( rA, separation ), heldImpulse ) );
 
 	b3Vec3 vA = b3MulSub( stateA->linearVelocity, mA, linearImpulse );
-	b3Vec3 wA = b3Sub( stateA->angularVelocity, b3MulMV( iA, b3Add( b3Cross( rA, linearImpulse ), angularImpulse ) ) );
+	b3Vec3 wA = b3Sub( stateA->angularVelocity, b3MulMV( iA, b3Add( momentA, angularImpulse ) ) );
 
 	b3Vec3 vB = b3MulAdd( stateB->linearVelocity, mB, linearImpulse );
 	b3Vec3 wB = b3Add( stateB->angularVelocity, b3MulMV( iB, b3Add( b3Cross( rB, linearImpulse ), angularImpulse ) ) );
@@ -1248,12 +1283,28 @@ static float b3SolveDriveRow( const b3ConstraintDrive* drive, float error, float
 	float next = old - softness.massScale * mass * ( rate - target + softness.biasRate * error ) - softness.impulseScale * old;
 	if ( drive->maxForce > 0.0f )
 	{
-		float maxImpulse = drive->maxForce * h;
+		// in acceleration mode the cap is per unit of the row's mass too (UE's default solver, FAxisConstraintDatas::SetMaxForce)
+		float maxImpulse = drive->maxForce * h * ( drive->spring.accelerationMode ? mass : 1.0f );
 		next = b3ClampFloat( next, -maxImpulse, maxImpulse );
 	}
 
 	*accumulated = next;
 	return next - old;
+}
+
+static bool b3DriveIsOn( const b3ConstraintDrive* drive )
+{
+	return ( drive->positionDrive && drive->spring.stiffness > 0.0f ) || ( drive->velocityDrive && drive->spring.damping > 0.0f );
+}
+
+static bool b3AngularDriveIsOn( const b3ConstraintJointSettings* s, uint8_t locked )
+{
+	if ( s->angularDriveMode == b3_angularDriveSlerp )
+	{
+		return locked == 0 && b3DriveIsOn( &s->slerpDrive );
+	}
+	return ( ( locked & B3_LOCK_X ) == 0 && b3DriveIsOn( &s->twistDrive ) ) ||
+		   ( ( locked & ( B3_LOCK_Y | B3_LOCK_Z ) ) != ( B3_LOCK_Y | B3_LOCK_Z ) && b3DriveIsOn( &s->swingDrive ) );
 }
 
 // UE's angular drive: three rows about frame B's axes, toward where the target would have frame B
@@ -1262,6 +1313,14 @@ static void b3SolveConstraintAngularDrive( b3ConstraintJoint* joint, b3AngularRo
 {
 	const b3ConstraintJointSettings* s = &joint->settings;
 	uint8_t locked = joint->angularLocked;
+	b3Vec3 held = joint->angularDriveImpulse;
+	if ( held.x == 0.0f && held.y == 0.0f && held.z == 0.0f && b3AngularDriveIsOn( s, locked ) == false )
+	{
+		// most joints have no drive: nothing to pull and nothing to let go of
+		joint->driveQuat = quatB;
+		return;
+	}
+
 	const b3ConstraintDrive* drives[3] = { NULL, NULL, NULL };
 	float errors[3] = { 0.0f, 0.0f, 0.0f };
 	float targets[3] = { 0.0f, 0.0f, 0.0f };
@@ -1378,7 +1437,7 @@ static void b3SolveConstraintAngularLimits( b3ConstraintJoint* joint, b3AngularR
 
 	const b3ConstraintSpring* soft = s->swingLimitResponse.soft ? &s->swingLimitResponse.spring : NULL;
 	float e = s->swingLimitResponse.restitution;
-	b3SwingRows swing = b3GetSwingRows( joint, quatA, xB, angles );
+	b3SwingRows swing = b3GetSwingRows( joint, quatA, xB, angles, rows->cdot, h );
 
 	if ( joint->swing1Limited && joint->swing2Limited && s->swingLimitShape == b3_swingEllipse )
 	{
@@ -1582,6 +1641,11 @@ static void b3SolveConstraintLinear( b3ConstraintJoint* joint, b3LinearRows* row
 		}
 		joint->linearDriveImpulse = ( b3Vec3 ){ accumulated[0], accumulated[1], accumulated[2] };
 	}
+
+	// the limit and the locks hold B's anchor along axes turning with A, so they push A at B's anchor too (UE's
+	// ConnectorXs[1] - CurrentPs[0], Box3D's prismatic rA + d): the rate then counts A's turn carrying the axes round
+	rows->rA = b3Add( rows->rA, separation );
+	rA = rows->rA;
 
 	// the limit: the limited axes' part of the separation within the limit
 	if ( joint->linearLimited != 0 )
