@@ -962,6 +962,10 @@ B3_API b3Filter b3Shape_GetFilter( b3ShapeId shapeId );
 /// @param invokeContacts if true then the shape will have all contacts recomputed the next time step (expensive)
 B3_API void b3Shape_SetFilter( b3ShapeId shapeId, b3Filter filter, bool invokeContacts );
 
+/// MineBox3D: drop the shape's contacts and have its pairs found again the next time step, the filters asked afresh — for a
+/// custom filter whose answer changed. As expensive as b3Shape_SetFilter with invokeContacts.
+B3_API void b3Shape_RefreshFilter( b3ShapeId shapeId );
+
 /// Enable sensor events for this shape. Only applies to kinematic and dynamic bodies. Ignored for sensors.
 /// @see b3ShapeDef::isSensor
 B3_API void b3Shape_EnableSensorEvents( b3ShapeId shapeId, bool flag );

@@ -1608,6 +1608,29 @@ void b3Shape_SetFilter( b3ShapeId shapeId, b3Filter filter, bool invokeContacts 
 	// overlaps are updated the next time step
 }
 
+// MineBox3D: b3Shape_SetFilter's reset for a filter that is the same but answers differently (a custom filter's table): the
+// broad phase asks only about pairs it has not got, so the shape's contacts go and its proxy is marked moved
+void b3Shape_RefreshFilter( b3ShapeId shapeId )
+{
+	b3World* world = b3GetUnlockedWorld( shapeId.world0 );
+	if ( world == NULL )
+	{
+		return;
+	}
+
+	if ( world->recording != NULL )
+	{
+		// Recording and replay do not know custom filters' tables
+		B3_ASSERT( false );
+		return;
+	}
+
+	b3Shape* shape = b3GetShape( world, shapeId );
+	world->locked = true;
+	b3ResetProxy( world, shape, true, false );
+	world->locked = false;
+}
+
 void b3Shape_EnableSensorEvents( b3ShapeId shapeId, bool flag )
 {
 	b3World* world = b3GetUnlockedWorld( shapeId.world0 );
