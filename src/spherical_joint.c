@@ -370,6 +370,12 @@ void b3PrepareSphericalJoint( b3JointSim* base, b3StepContext* context )
 
 	joint->springSoftness = b3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
+	// MineBox3D: as the revolute joint's
+	if ( joint->hertz == 0.0f )
+	{
+		joint->springImpulse = b3Vec3_zero;
+	}
+
 	if ( context->enableWarmStarting == false )
 	{
 		joint->linearImpulse = b3Vec3_zero;

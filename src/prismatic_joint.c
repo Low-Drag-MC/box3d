@@ -346,6 +346,12 @@ void b3PreparePrismaticJoint( b3JointSim* base, b3StepContext* context )
 
 	joint->springSoftness = b3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
+	// MineBox3D: as the revolute joint's
+	if ( joint->hertz == 0.0f )
+	{
+		joint->springImpulse = 0.0f;
+	}
+
 	if ( context->enableWarmStarting == false )
 	{
 		joint->perpImpulse = (b3Vec2){ 0.0f, 0.0f };

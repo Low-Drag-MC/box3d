@@ -468,6 +468,16 @@ void b3PrepareWheelJoint( b3JointSim* base, b3StepContext* context )
 	joint->suspensionSoftness = b3MakeSoft( joint->suspensionHertz, joint->suspensionDampingRatio, context->h );
 	joint->steeringSoftness = b3MakeSoft( joint->steeringHertz, joint->steeringDampingRatio, context->h );
 
+	// MineBox3D: as the revolute joint's spring
+	if ( joint->suspensionHertz == 0.0f )
+	{
+		joint->suspensionSpringImpulse = 0.0f;
+	}
+	if ( joint->steeringHertz == 0.0f )
+	{
+		joint->steeringSpringImpulse = 0.0f;
+	}
+
 	{
 		// Rotation axis is the z-axis of body A.
 		b3Vec3 spinAxis = matrixB.cz;

@@ -320,6 +320,13 @@ void b3PrepareRevoluteJoint( b3JointSim* base, b3StepContext* context )
 
 	joint->springSoftness = b3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
+	// MineBox3D: a spring of zero hertz does nothing in the solve, so it lets go of its impulse, which warm starting
+	// would otherwise keep applying every sub-step
+	if ( joint->hertz == 0.0f )
+	{
+		joint->springImpulse = 0.0f;
+	}
+
 	if ( context->enableWarmStarting == false )
 	{
 		joint->linearImpulse = b3Vec3_zero;

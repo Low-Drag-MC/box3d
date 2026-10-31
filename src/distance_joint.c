@@ -298,6 +298,13 @@ void b3PrepareDistanceJoint( b3JointSim* base, b3StepContext* context )
 
 	joint->distanceSoftness = b3MakeSoft( joint->hertz, joint->dampingRatio, context->h );
 
+	// MineBox3D: as the revolute joint's. A soft rod with a spring of zero hertz holds its length with nothing, and the
+	// rigid one shares the impulse
+	if ( joint->enableSpring && joint->hertz == 0.0f && ( joint->minLength < joint->maxLength || joint->enableLimit == false ) )
+	{
+		joint->impulse = 0.0f;
+	}
+
 	if ( context->enableWarmStarting == false )
 	{
 		joint->impulse = 0.0f;
