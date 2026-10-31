@@ -3,6 +3,7 @@
 
 #include "joint.h"
 
+#include "bitset.h"
 #include "body.h"
 #include "contact.h"
 #include "core.h"
@@ -1724,10 +1725,25 @@ void b3SolveJoints_Overflow( b3StepContext* context, bool useBias )
 	b3JointSim* joints = graph->colors[B3_OVERFLOW_INDEX].jointSims.data;
 	int jointCount = graph->colors[B3_OVERFLOW_INDEX].jointSims.count;
 
+	// MineBox3D: checked against their thresholds as b3SolveJointsTask checks the colored ones, or a joint here never
+	// raises an event. The overflow is solved on the main solver thread, worker 0.
+	b3BitSet* jointStateBitSet = &context->world->taskContexts.data[0].jointStateBitSet;
+
 	for ( int i = 0; i < jointCount; ++i )
 	{
 		b3JointSim* joint = joints + i;
 		b3SolveJoint( joint, context, useBias );
+
+		if ( useBias && ( joint->forceThreshold < FLT_MAX || joint->torqueThreshold < FLT_MAX ) &&
+			 b3GetBit( jointStateBitSet, joint->jointId ) == false )
+		{
+			float force, torque;
+			b3GetJointReaction( context->world, joint, context->inv_h, &force, &torque );
+			if ( force >= joint->forceThreshold || torque >= joint->torqueThreshold )
+			{
+				b3SetBit( jointStateBitSet, joint->jointId );
+			}
+		}
 	}
 
 	b3TracyCZoneEnd( solve_joints );
