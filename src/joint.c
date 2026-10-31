@@ -1053,6 +1053,9 @@ bool b3Joint_IsAwake( b3JointId jointId )
 
 void b3GetJointReaction( b3World* world, b3JointSim* sim, float invTimeStep, float* force, float* torque )
 {
+	// MineBox3D: no case reads the bodies now (the spherical one did, from the solver's worker threads)
+	B3_UNUSED( world );
+
 	float linearImpulse = 0.0f;
 	float angularImpulse = 0.0f;
 
@@ -1113,25 +1116,10 @@ void b3GetJointReaction( b3World* world, b3JointSim* sim, float invTimeStep, flo
 
 		case b3_sphericalJoint:
 		{
-			// todo improve performance
+			// MineBox3D: as applied (spherical_joint.c)
 			b3SphericalJoint* joint = &sim->sphericalJoint;
 			linearImpulse = b3Length( joint->linearImpulse );
-
-			b3WorldTransform xfA = b3GetBodyTransform( world, sim->bodyIdA );
-			b3WorldTransform xfB = b3GetBodyTransform( world, sim->bodyIdB );
-			b3Quat qA = b3MulQuat( xfA.q, sim->localFrameA.q );
-			b3Quat qB = b3MulQuat( xfB.q, sim->localFrameB.q );
-
-			// Cone axis is the z-axis of body A.
-			b3Vec3 coneAxis = b3RotateVector( qA, b3Vec3_axisZ );
-			b3Vec3 twistAxis = b3RotateVector( qB, b3Vec3_axisZ );
-			b3Vec3 swingAxis = b3Normalize( b3Cross( coneAxis, twistAxis ) );
-
-			b3Vec3 impulse = b3Add( joint->springImpulse, joint->motorImpulse );
-			impulse = b3MulAdd( impulse, joint->lowerTwistImpulse - joint->upperTwistImpulse, twistAxis );
-			impulse = b3MulAdd( impulse, joint->swingImpulse, swingAxis );
-
-			angularImpulse = b3Length( impulse );
+			angularImpulse = b3Length( b3GetSphericalJointAngularImpulse( sim ) );
 		}
 		break;
 

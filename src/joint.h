@@ -423,6 +423,7 @@ b3Vec3 b3GetSphericalJointForce( b3World* world, b3JointSim* base );
 b3Vec3 b3GetWeldJointForce( b3World* world, b3JointSim* base );
 b3Vec3 b3GetWheelJointForce( b3World* world, b3JointSim* base );
 
+b3Vec3 b3GetSphericalJointAngularImpulse( b3JointSim* base ); // MineBox3D
 b3Vec3 b3GetMotorJointTorque( b3World* world, b3JointSim* base );
 b3Vec3 b3GetParallelJointTorque( b3World* world, b3JointSim* base );
 b3Vec3 b3GetPrismaticJointTorque( b3World* world, b3JointSim* base );

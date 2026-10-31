@@ -257,24 +257,20 @@ b3Vec3 b3GetSphericalJointForce( b3World* world, b3JointSim* base )
 	return force;
 }
 
-b3Vec3 b3GetSphericalJointTorque( b3World* world, b3JointSim* base )
+// MineBox3D: the impulses along the directions the solver applied them, as warm starting does: the swing is applied
+// against its axis and the twist along its Jacobian, not along frame B's z
+b3Vec3 b3GetSphericalJointAngularImpulse( b3JointSim* base )
 {
-	b3WorldTransform xfA = b3GetBodyTransform( world, base->bodyIdA );
-	b3WorldTransform xfB = b3GetBodyTransform( world, base->bodyIdB );
-	b3Quat qA = b3MulQuat( xfA.q, base->localFrameA.q );
-	b3Quat qB = b3MulQuat( xfB.q, base->localFrameB.q );
-
-	// Cone axis is the z-axis of body A.
-	b3Vec3 coneAxis = b3RotateVector( qA, b3Vec3_axisZ );
-	b3Vec3 twistAxis = b3RotateVector( qB, b3Vec3_axisZ );
-	b3Vec3 swingAxis = b3Normalize( b3Cross( coneAxis, twistAxis ) );
-
 	b3SphericalJoint* joint = &base->sphericalJoint;
 	b3Vec3 impulse = b3Add( joint->springImpulse, joint->motorImpulse );
-	impulse = b3MulAdd( impulse, joint->lowerTwistImpulse - joint->upperTwistImpulse, twistAxis );
-	impulse = b3MulAdd( impulse, joint->swingImpulse, swingAxis );
-	b3Vec3 torque = b3MulSV( world->inv_h, impulse );
-	return torque;
+	impulse = b3MulAdd( impulse, joint->lowerTwistImpulse - joint->upperTwistImpulse, joint->twistJacobian );
+	impulse = b3MulSub( impulse, joint->swingImpulse, joint->swingAxis );
+	return impulse;
+}
+
+b3Vec3 b3GetSphericalJointTorque( b3World* world, b3JointSim* base )
+{
+	return b3MulSV( world->inv_h, b3GetSphericalJointAngularImpulse( base ) );
 }
 
 // Point-to-point constraint
