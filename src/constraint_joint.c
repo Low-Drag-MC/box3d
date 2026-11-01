@@ -801,7 +801,8 @@ b3Vec3 b3ConstraintJoint_GetLinearOffset( b3JointId jointId )
 }
 
 // The linear impulse as world vectors, along the directions it was last applied, in two: the drives', which push at A's
-// anchor, and the limit's and locks', which push at B's on both bodies (UE's lever arms)
+// anchor, and the limit's and locks', which push at B's on both bodies (UE's lever arms) — but for all three axes
+// locked, a point, which each body takes at its own anchor
 static void b3GetConstraintLinearImpulses( const b3ConstraintJoint* joint, b3Vec3* drive, b3Vec3* held )
 {
 	b3Vec3 xA = b3RotateVector( joint->linearQuat, b3Vec3_axisX );
