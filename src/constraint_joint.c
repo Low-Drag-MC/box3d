@@ -810,7 +810,8 @@ static void b3GetConstraintLinearImpulses( const b3ConstraintJoint* joint, b3Vec
 	b3Vec3 d = joint->linearDriveImpulse;
 	b3Vec3 lock = joint->linearLockImpulse;
 	*drive = b3Blend3( d.x, xA, d.y, yA, d.z, zA );
-	*held = b3MulSub( b3Blend3( lock.x, xA, lock.y, yA, lock.z, zA ), joint->linearLimitImpulse, joint->linearLimitAxis );
+	b3Vec3 locked = joint->linearLocked == B3_LOCK_ALL ? lock : b3Blend3( lock.x, xA, lock.y, yA, lock.z, zA );
+	*held = b3MulSub( locked, joint->linearLimitImpulse, joint->linearLimitAxis );
 }
 
 // All the impulses as world vectors, along the directions they were last applied
@@ -1143,7 +1144,8 @@ void b3WarmStartConstraintJoint( b3JointSim* base, b3StepContext* context )
 	b3GetConstraintImpulses( joint, &linearImpulse, &angularImpulse );
 	b3Vec3 driveImpulse, heldImpulse;
 	b3GetConstraintLinearImpulses( joint, &driveImpulse, &heldImpulse );
-	b3Vec3 momentA = b3Add( b3Cross( rA, driveImpulse ), b3Cross( b3Add( rA, separation ), heldImpulse ) );
+	b3Vec3 heldAt = joint->linearLocked == B3_LOCK_ALL ? rA : b3Add( rA, separation );
+	b3Vec3 momentA = b3Add( b3Cross( rA, driveImpulse ), b3Cross( heldAt, heldImpulse ) );
 
 	b3Vec3 vA = b3MulSub( stateA->linearVelocity, mA, linearImpulse );
 	b3Vec3 wA = b3Sub( stateA->angularVelocity, b3MulMV( iA, b3Add( momentA, angularImpulse ) ) );
@@ -1655,8 +1657,11 @@ static void b3SolveConstraintLinear( b3ConstraintJoint* joint, b3LinearRows* row
 
 	// the limit and the locks hold B's anchor along axes turning with A, so they push A at B's anchor too (UE's
 	// ConnectorXs[1] - CurrentPs[0], Box3D's prismatic rA + d): the rate then counts A's turn carrying the axes round
-	rows->rA = b3Add( rows->rA, separation );
-	rA = rows->rA;
+	if ( joint->linearLocked != B3_LOCK_ALL )
+	{
+		rows->rA = b3Add( rows->rA, separation );
+		rA = rows->rA;
+	}
 
 	// the limit: the limited axes' part of the separation within the limit
 	if ( joint->linearLimited != 0 )
@@ -1700,63 +1705,61 @@ static void b3SolveConstraintLinear( b3ConstraintJoint* joint, b3LinearRows* row
 	float massScale = useBias ? hard.massScale : 1.0f;
 	float impulseScale = useBias ? hard.impulseScale : 0.0f;
 	float biasRate = useBias ? hard.biasRate : 0.0f;
-	float accumulated[3] = { joint->linearLockImpulse.x, joint->linearLockImpulse.y, joint->linearLockImpulse.z };
 	b3Vec3 relative = b3LinearRelativeVelocity( rows );
-	b3Vec3 impulse;
 
 	if ( locked == B3_LOCK_ALL )
 	{
+		// a world vector, as Box3D's spherical joint keeps it: kept along A's axes it turned with A between sub-steps, and a
+		// link spinning about its own length pushed sideways what held it up — spinning it faster, until the step gave out
 		b3Vec3 b = b3SolvePointConstraint( mA, mB, iA, iB, rA, rB, b3MulAdd( relative, biasRate, separation ) );
-		b3Vec3 old = b3Blend3( accumulated[0], axes[0], accumulated[1], axes[1], accumulated[2], axes[2] );
-		impulse = b3MulSub( b3MulSV( -massScale, b ), impulseScale, old );
-		for ( int i = 0; i < 3; ++i )
+		b3Vec3 impulse = b3MulSub( b3MulSV( -massScale, b ), impulseScale, joint->linearLockImpulse );
+		joint->linearLockImpulse = b3Add( joint->linearLockImpulse, impulse );
+		b3ApplyLinear( rows, impulse );
+		return;
+	}
+
+	float accumulated[3] = { joint->linearLockImpulse.x, joint->linearLockImpulse.y, joint->linearLockImpulse.z };
+	b3Vec3 impulse;
+	int index[2] = { 0, 0 };
+	int count = 0;
+	for ( int i = 0; i < 3; ++i )
+	{
+		if ( locked & ( 1 << i ) )
 		{
-			accumulated[i] += b3Dot( impulse, axes[i] );
+			index[count++] = i;
 		}
+	}
+
+	if ( count == 1 )
+	{
+		int i = index[0];
+		b3Vec3 u = axes[i];
+		float k = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u, u );
+		float mass = k > 0.0f ? 1.0f / k : 0.0f;
+		float delta = -massScale * mass * ( b3Dot( relative, u ) + biasRate * b3Dot( separation, u ) ) - impulseScale * accumulated[i];
+		accumulated[i] += delta;
+		impulse = b3MulSV( delta, u );
 	}
 	else
 	{
-		int index[2] = { 0, 0 };
-		int count = 0;
-		for ( int i = 0; i < 3; ++i )
-		{
-			if ( locked & ( 1 << i ) )
-			{
-				index[count++] = i;
-			}
-		}
-
-		if ( count == 1 )
-		{
-			int i = index[0];
-			b3Vec3 u = axes[i];
-			float k = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u, u );
-			float mass = k > 0.0f ? 1.0f / k : 0.0f;
-			float delta = -massScale * mass * ( b3Dot( relative, u ) + biasRate * b3Dot( separation, u ) ) - impulseScale * accumulated[i];
-			accumulated[i] += delta;
-			impulse = b3MulSV( delta, u );
-		}
-		else
-		{
-			int i0 = index[0];
-			int i1 = index[1];
-			b3Vec3 u0 = axes[i0];
-			b3Vec3 u1 = axes[i1];
-			float k00 = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u0, u0 );
-			float k11 = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u1, u1 );
-			float k01 = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u0, u1 );
-			b3Matrix2 k = { { k00, k01 }, { k01, k11 } };
-			b3Vec2 rhs = {
-				b3Dot( relative, u0 ) + biasRate * b3Dot( separation, u0 ),
-				b3Dot( relative, u1 ) + biasRate * b3Dot( separation, u1 ),
-			};
-			b3Vec2 solution = b3Solve2( k, rhs );
-			float delta0 = -massScale * solution.x - impulseScale * accumulated[i0];
-			float delta1 = -massScale * solution.y - impulseScale * accumulated[i1];
-			accumulated[i0] += delta0;
-			accumulated[i1] += delta1;
-			impulse = b3Add( b3MulSV( delta0, u0 ), b3MulSV( delta1, u1 ) );
-		}
+		int i0 = index[0];
+		int i1 = index[1];
+		b3Vec3 u0 = axes[i0];
+		b3Vec3 u1 = axes[i1];
+		float k00 = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u0, u0 );
+		float k11 = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u1, u1 );
+		float k01 = b3LinearInverseMass( mA, mB, iA, iB, rA, rB, u0, u1 );
+		b3Matrix2 k = { { k00, k01 }, { k01, k11 } };
+		b3Vec2 rhs = {
+			b3Dot( relative, u0 ) + biasRate * b3Dot( separation, u0 ),
+			b3Dot( relative, u1 ) + biasRate * b3Dot( separation, u1 ),
+		};
+		b3Vec2 solution = b3Solve2( k, rhs );
+		float delta0 = -massScale * solution.x - impulseScale * accumulated[i0];
+		float delta1 = -massScale * solution.y - impulseScale * accumulated[i1];
+		accumulated[i0] += delta0;
+		accumulated[i1] += delta1;
+		impulse = b3Add( b3MulSV( delta0, u0 ), b3MulSV( delta1, u1 ) );
 	}
 
 	joint->linearLockImpulse = ( b3Vec3 ){ accumulated[0], accumulated[1], accumulated[2] };

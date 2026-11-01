@@ -310,7 +310,7 @@ typedef struct b3ConstraintJoint
 {
 	b3ConstraintJointSettings settings;
 
-	b3Vec3 linearLockImpulse;	// along frame A's x, y, z
+	b3Vec3 linearLockImpulse;	// all three locked: a world vector; otherwise along frame A's x, y, z
 	float linearLimitImpulse;	// along -linearLimitAxis
 	b3Vec3 linearDriveImpulse;	// along frame A's x, y, z
 	b3Vec3 angularLockImpulse;	// all three locked: a world vector; otherwise along lockAxes
