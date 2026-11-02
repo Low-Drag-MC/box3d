@@ -2285,6 +2285,13 @@ void b3Body_Disable( b3BodyId bodyId )
 	// Transfer body sim
 	b3TransferBody( world, disabledSet, set, body );
 
+	// MineBox3D: a sleeping set left empty goes, as b3DestroyBody has it go. Left, nothing ever woke it or freed it before
+	// the world went: a set and its arrays leaked every time a sleeping body was disabled.
+	if ( set->setIndex >= b3_firstSleepingSet && set->bodySims.count == 0 )
+	{
+		b3DestroySolverSet( world, set->setIndex );
+	}
+
 	b3ValidateConnectivity( world );
 	b3ValidateSolverSets( world );
 
