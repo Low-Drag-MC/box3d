@@ -2978,9 +2978,41 @@ typedef struct WorldRayCastContext
 	float fraction;
 	b3Pos origin;
 	void* userContext;
+	// MineBox3D: the ray's translation; the tree walks the origin's box (see b3RayCastTreeInput)
+	b3Vec3 translation;
 } WorldRayCastContext;
 
-static float RayCastCallback( const b3RayCastInput* input, int proxyId, uint64_t userData, void* context )
+// MineBox3D: the box a cast walks the tree with, grown so the walk never drops a node its true path enters. The walk
+// tests a node in float — its centre, its extent and the cast's start each rounded, a block apart ten million blocks
+// out — and a ray down a half-block line missed balls of 0.4 it ran straight through. Grown by four float steps of the
+// farthest coordinate the cast reaches: blocks out there, nothing near spawn. Each shape is still cast at full
+// precision from the origin.
+static b3AABB b3FarCastBox( b3AABB localBox, b3Pos origin, b3Vec3 translation )
+{
+	double ends[6] = { origin.x, origin.y, origin.z, origin.x + translation.x, origin.y + translation.y,
+					   origin.z + translation.z };
+	double farthest = 0.0;
+	for ( int i = 0; i < 6; ++i )
+	{
+		double a = ends[i] < 0.0 ? -ends[i] : ends[i];
+		farthest = a > farthest ? a : farthest;
+	}
+	float f = (float)farthest;
+	float margin = 4.0f * ( nextafterf( f, FLT_MAX ) - f );
+	b3Vec3 grow = { margin, margin, margin };
+	localBox.lowerBound = b3Sub( localBox.lowerBound, grow );
+	localBox.upperBound = b3Add( localBox.upperBound, grow );
+	return b3OffsetAABB( localBox, origin );
+}
+
+// MineBox3D: a ray walks the tree as a box cast of a point (b3FarCastBox), as b3World_CastShape walks its proxy's box
+static b3BoxCastInput b3RayCastTreeInput( b3Pos origin, b3Vec3 translation )
+{
+	b3AABB point = { 0 };
+	return (b3BoxCastInput){ b3FarCastBox( point, origin, translation ), translation, 1.0f };
+}
+
+static float RayCastCallback( const b3BoxCastInput* input, int proxyId, uint64_t userData, void* context )
 {
 	B3_UNUSED( proxyId );
 
@@ -3001,8 +3033,7 @@ static float RayCastCallback( const b3RayCastInput* input, int proxyId, uint64_t
 	b3WorldTransform bodyTransform = b3GetBodyTransformQuick( world, body );
 	b3Transform transform = b3ToRelativeTransform( bodyTransform, worldContext->origin );
 
-	b3RayCastInput localInput = *input;
-	localInput.origin = b3Vec3_zero;
+	b3RayCastInput localInput = { b3Vec3_zero, worldContext->translation, input->maxFraction };
 	b3CastOutput output = b3RayCastShape( shape, transform, &localInput );
 
 	if ( output.hit )
@@ -3063,14 +3094,14 @@ b3TreeStats b3World_CastRay( b3WorldId worldId, b3Pos origin, b3Vec3 translation
 
 	// The tree traverses in float relative to the world origin. Each shape is then re-differenced at
 	// full precision against the origin, so a hit stays accurate far from the origin.
-	b3RayCastInput input = { b3ToVec3( origin ), translation, 1.0f };
+	b3BoxCastInput input = b3RayCastTreeInput( origin, translation );
 
-	WorldRayCastContext worldContext = { world, fcn, filter, 1.0f, origin, context };
+	WorldRayCastContext worldContext = { world, fcn, filter, 1.0f, origin, context, translation };
 
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
 		b3TreeStats treeResult =
-			b3DynamicTree_RayCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
+			b3DynamicTree_BoxCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
 
@@ -3129,7 +3160,7 @@ b3RayResult b3World_CastRayClosest( b3WorldId worldId, b3Pos origin, b3Vec3 tran
 
 	// The tree traverses in float relative to the world origin. Each shape is then re-differenced at
 	// full precision against its body, so a hit stays accurate far from the origin.
-	b3RayCastInput input = { b3ToVec3( origin ), translation, 1.0f };
+	b3BoxCastInput input = b3RayCastTreeInput( origin, translation );
 	WorldRayCastContext worldContext = {
 		.world = world,
 		.fcn = b3RayCastClosestFcn,
@@ -3137,12 +3168,13 @@ b3RayResult b3World_CastRayClosest( b3WorldId worldId, b3Pos origin, b3Vec3 tran
 		.fraction = 1.0f,
 		.origin = origin,
 		.userContext = &result,
+		.translation = translation,
 	};
 
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
 		b3TreeStats treeResult =
-			b3DynamicTree_RayCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
+			b3DynamicTree_BoxCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
 		result.nodeVisits += treeResult.nodeVisits;
 		result.leafVisits += treeResult.leafVisits;
 
@@ -3279,8 +3311,9 @@ b3TreeStats b3World_CastShape( b3WorldId worldId, b3Pos origin, const b3ShapePro
 	// Bound the proxy in origin relative space then lift to a conservative world float box. The tree
 	// node boxes use the same directed rounding, so the swept box never clips a shape far from the
 	// origin. Per shape casts re-difference at full precision against the carried origin.
+	// MineBox3D: grown for the walk's own float tests (b3FarCastBox)
 	b3AABB localBox = b3MakeAABB( proxy->points, proxy->count, proxy->radius );
-	b3BoxCastInput treeInput = { b3OffsetAABB( localBox, origin ), translation, 1.0f };
+	b3BoxCastInput treeInput = { b3FarCastBox( localBox, origin, translation ), translation, 1.0f };
 
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
