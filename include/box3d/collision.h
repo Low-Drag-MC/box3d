@@ -82,6 +82,15 @@ B3_API b3TreeStats b3DynamicTree_RayCast( const b3DynamicTree* tree, const b3Ray
 B3_API b3TreeStats b3DynamicTree_BoxCast( const b3DynamicTree* tree, const b3BoxCastInput* input, uint64_t maskBits,
 										  bool requireAllBits, b3TreeBoxCastCallbackFcn* callback, void* context );
 
+/// MineBox3D: sweep a box through the tree from a double precision start, as precise ten million blocks out as at the
+/// origin. The box is relative to the start. Each node is differenced against the start before it is tested, clipped to
+/// the sweep's own bounds and grown by a few float steps of the sweep's reach — where b3DynamicTree_BoxCast, testing in
+/// the tree's world float frame, is a block out ten million blocks out and needs growing by blocks there. The callback is
+/// handed the box as given, relative to the origin.
+B3_API b3TreeStats b3DynamicTree_CastFrom( const b3DynamicTree* tree, b3Pos origin, b3AABB box, b3Vec3 translation,
+										   float maxFraction, uint64_t maskBits, bool requireAllBits,
+										   b3TreeBoxCastCallbackFcn* callback, void* context );
+
 /// Get the height of the binary tree.
 B3_API int b3DynamicTree_GetHeight( const b3DynamicTree* tree );
 

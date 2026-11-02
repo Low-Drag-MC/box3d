@@ -1393,6 +1393,144 @@ b3TreeStats b3DynamicTree_BoxCast( const b3DynamicTree* tree, const b3BoxCastInp
 	return b3BoxCastTreeView( &view, input, maskBits, requireAllBits, callback, context, true );
 }
 
+// MineBox3D: see collision.h
+b3TreeStats b3DynamicTree_CastFrom( const b3DynamicTree* tree, b3Pos origin, b3AABB box, b3Vec3 translation, float maxFraction,
+									uint64_t maskBits, bool requireAllBits, b3TreeBoxCastCallbackFcn* callback, void* context )
+{
+	b3TreeStats result = { 0 };
+	if ( tree->proxyCount == 0 || b3IsEmptyNode( tree->nodes + B3_ROOT_NODE ) )
+	{
+		return result;
+	}
+
+	// The start as a float, which a node near it is differenced against exactly (two floats within a factor of two of
+	// each other), and what rounding the start left out
+	b3Vec3 start = { (float)origin.x, (float)origin.y, (float)origin.z };
+	b3Vec3 rest = { (float)( origin.x - start.x ), (float)( origin.y - start.y ), (float)( origin.z - start.z ) };
+
+	// What error is left is a few float steps of how far the sweep reaches, wherever it is. ⚠️ Summed in double and kept
+	// finite: a sweep of 1e20 made it infinite, and an infinite margin turned the empty node's bounds to NaN
+	b3Vec3 corner = b3Max( b3Abs( box.lowerBound ), b3Abs( box.upperBound ) );
+	double reach = (double)b3MaxFloat( b3MaxFloat( corner.x, corner.y ), corner.z ) + fabs( translation.x ) + fabs( translation.y ) +
+				   fabs( translation.z ) + fabs( rest.x ) + fabs( rest.y ) + fabs( rest.z );
+	double grown = 8.0 * FLT_EPSILON * ( reach + 1.0 );
+	float margin = grown < FLT_MAX ? (float)grown : FLT_MAX;
+
+	// A node grown by the box, from the start: [lower - start - lowerShift, upper - start - upperShift]
+	b3Vec3 lowerShift = { rest.x + box.upperBound.x + margin, rest.y + box.upperBound.y + margin, rest.z + box.upperBound.z + margin };
+	b3Vec3 upperShift = { rest.x + box.lowerBound.x - margin, rest.y + box.lowerBound.y - margin, rest.z + box.lowerBound.z - margin };
+	b3V32 startv = b3LoadV( &start.x );
+	b3V32 lowerShiftv = b3LoadV( &lowerShift.x );
+	b3V32 upperShiftv = b3LoadV( &upperShift.x );
+	b3V32 dv = b3LoadV( &translation.x );
+
+	// The segment's bounds, from the start
+	b3Vec3 end = b3MulSV( maxFraction, translation );
+	b3V32 endv = b3LoadV( &end.x );
+	b3V32 segmentLower = b3MinV( b3_zeroV, endv );
+	b3V32 segmentUpper = b3MaxV( b3_zeroV, endv );
+
+	const b3TreeNode* nodes = tree->nodes;
+	const b3TreeProxy* proxies = tree->proxies;
+	b3BoxCastInput subInput = { box, translation, maxFraction };
+
+	int stack[B3_TREE_STACK_SIZE];
+	int stackCount = 0;
+	stack[stackCount++] = b3GetRootPair( nodes );
+
+	while ( stackCount > 0 )
+	{
+		int pair = stack[--stackCount];
+		result.nodeVisits += 1;
+
+		const b3TreeNode* hit[2];
+		bool isLeaf[2];
+		int hitCount = 0;
+		for ( int i = 0; i < 2; ++i )
+		{
+			const b3TreeNode* node = nodes + pair + i;
+			// ⚠️ by its flag too, not only by its inverted bounds: taken as a leaf, its proxy id is far past the array
+			if ( b3IsEmptyNode( node ) )
+			{
+				continue;
+			}
+			b3V32 lower = b3SubV( b3SubV( b3LoadV( &node->aabb.lowerBound.x ), startv ), lowerShiftv );
+			b3V32 upper = b3SubV( b3SubV( b3LoadV( &node->aabb.upperBound.x ), startv ), upperShiftv );
+
+			// Clipped to the segment's bounds, so that what is centred below is no larger than the sweep however large
+			// the node: a node's far side is millions of blocks off, and its centre with it. Apart on an axis = missed.
+			lower = b3MaxV( lower, segmentLower );
+			upper = b3MinV( upper, segmentUpper );
+			if ( b3AnyLess3V( upper, lower ) || b3TestBoundsRayOverlap( lower, upper, b3_zeroV, dv ) == false )
+			{
+				continue;
+			}
+
+			isLeaf[hitCount] = b3IsLeaf( node );
+			hit[hitCount] = node;
+			hitCount += 1;
+		}
+
+		if ( hitCount == 2 && isLeaf[0] == false && isLeaf[1] == false )
+		{
+			float d1 = b3DistanceSquared( b3AABB_Center( hit[0]->aabb ), start );
+			float d2 = b3DistanceSquared( b3AABB_Center( hit[1]->aabb ), start );
+
+			// Want to push the closest one last. Both have the same isLeaf, so they don't swap.
+			if ( d1 < d2 )
+			{
+				B3_SWAP( hit[0], hit[1] );
+			}
+		}
+
+		for ( int i = 0; i < hitCount; ++i )
+		{
+			if ( isLeaf[i] )
+			{
+				int proxyId = b3GetProxyId( hit[i] );
+				const b3TreeProxy* proxy = proxies + proxyId;
+				if ( b3TestCategory( proxy->categoryBits, maskBits, requireAllBits ) == false )
+				{
+					continue;
+				}
+
+				subInput.maxFraction = maxFraction;
+
+				float value = callback( &subInput, proxyId, proxy->userData, context );
+				result.leafVisits += 1;
+
+				if ( value == 0.0f )
+				{
+					// The client has terminated the cast.
+					return result;
+				}
+
+				if ( 0.0f < value && value < maxFraction )
+				{
+					maxFraction = value;
+					end = b3MulSV( maxFraction, translation );
+					endv = b3LoadV( &end.x );
+					segmentLower = b3MinV( b3_zeroV, endv );
+					segmentUpper = b3MaxV( b3_zeroV, endv );
+				}
+			}
+			else
+			{
+				if ( stackCount < B3_TREE_STACK_SIZE - 1 )
+				{
+					stack[stackCount++] = b3GetLeftChild( hit[i] );
+				}
+				else
+				{
+					B3_ASSERT( stackCount < B3_TREE_STACK_SIZE - 1 );
+				}
+			}
+		}
+	}
+
+	return result;
+}
+
 b3TreeStats b3TreeView_Query( const b3TreeView* view, b3AABB aabb, uint64_t maskBits, bool requireAllBits,
 							  b3TreeQueryCallbackFcn* callback, void* context )
 {

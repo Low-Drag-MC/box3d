@@ -2978,39 +2978,9 @@ typedef struct WorldRayCastContext
 	float fraction;
 	b3Pos origin;
 	void* userContext;
-	// MineBox3D: the ray's translation; the tree walks the origin's box (see b3RayCastTreeInput)
+	// MineBox3D: the ray's translation; the tree is walked with a box of a point (b3DynamicTree_CastFrom)
 	b3Vec3 translation;
 } WorldRayCastContext;
-
-// MineBox3D: the box a cast walks the tree with, grown so the walk never drops a node its true path enters. The walk
-// tests a node in float — its centre, its extent and the cast's start each rounded, a block apart ten million blocks
-// out — and a ray down a half-block line missed balls of 0.4 it ran straight through. Grown by four float steps of the
-// farthest coordinate the cast reaches: blocks out there, nothing near spawn. Each shape is still cast at full
-// precision from the origin.
-static b3AABB b3FarCastBox( b3AABB localBox, b3Pos origin, b3Vec3 translation )
-{
-	double ends[6] = { origin.x, origin.y, origin.z, origin.x + translation.x, origin.y + translation.y,
-					   origin.z + translation.z };
-	double farthest = 0.0;
-	for ( int i = 0; i < 6; ++i )
-	{
-		double a = ends[i] < 0.0 ? -ends[i] : ends[i];
-		farthest = a > farthest ? a : farthest;
-	}
-	float f = (float)farthest;
-	float margin = 4.0f * ( nextafterf( f, FLT_MAX ) - f );
-	b3Vec3 grow = { margin, margin, margin };
-	localBox.lowerBound = b3Sub( localBox.lowerBound, grow );
-	localBox.upperBound = b3Add( localBox.upperBound, grow );
-	return b3OffsetAABB( localBox, origin );
-}
-
-// MineBox3D: a ray walks the tree as a box cast of a point (b3FarCastBox), as b3World_CastShape walks its proxy's box
-static b3BoxCastInput b3RayCastTreeInput( b3Pos origin, b3Vec3 translation )
-{
-	b3AABB point = { 0 };
-	return (b3BoxCastInput){ b3FarCastBox( point, origin, translation ), translation, 1.0f };
-}
 
 static float RayCastCallback( const b3BoxCastInput* input, int proxyId, uint64_t userData, void* context )
 {
@@ -3092,16 +3062,17 @@ b3TreeStats b3World_CastRay( b3WorldId worldId, b3Pos origin, b3Vec3 translation
 		context = &recWriter;
 	}
 
-	// The tree traverses in float relative to the world origin. Each shape is then re-differenced at
-	// full precision against the origin, so a hit stays accurate far from the origin.
-	b3BoxCastInput input = b3RayCastTreeInput( origin, translation );
+	// MineBox3D: the tree is walked from the origin (b3DynamicTree_CastFrom), as precise far from the world origin as
+	// near it. Each shape is then re-differenced at full precision against the origin, so a hit stays accurate too.
+	b3AABB point = { 0 };
+	float maxFraction = 1.0f;
 
 	WorldRayCastContext worldContext = { world, fcn, filter, 1.0f, origin, context, translation };
 
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
-		b3TreeStats treeResult =
-			b3DynamicTree_BoxCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
+		b3TreeStats treeResult = b3DynamicTree_CastFrom( world->broadPhase.trees + i, origin, point, translation, maxFraction,
+														 filter.maskBits, false, RayCastCallback, &worldContext );
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
 
@@ -3110,7 +3081,7 @@ b3TreeStats b3World_CastRay( b3WorldId worldId, b3Pos origin, b3Vec3 translation
 			break;
 		}
 
-		input.maxFraction = worldContext.fraction;
+		maxFraction = worldContext.fraction;
 	}
 
 	if ( world->recording != NULL )
@@ -3158,9 +3129,10 @@ b3RayResult b3World_CastRayClosest( b3WorldId worldId, b3Pos origin, b3Vec3 tran
 	B3_ASSERT( b3IsValidPosition( origin ) );
 	B3_ASSERT( b3IsValidVec3( translation ) );
 
-	// The tree traverses in float relative to the world origin. Each shape is then re-differenced at
+	// MineBox3D: the tree is walked from the origin (b3DynamicTree_CastFrom). Each shape is then re-differenced at
 	// full precision against its body, so a hit stays accurate far from the origin.
-	b3BoxCastInput input = b3RayCastTreeInput( origin, translation );
+	b3AABB point = { 0 };
+	float maxFraction = 1.0f;
 	WorldRayCastContext worldContext = {
 		.world = world,
 		.fcn = b3RayCastClosestFcn,
@@ -3173,8 +3145,8 @@ b3RayResult b3World_CastRayClosest( b3WorldId worldId, b3Pos origin, b3Vec3 tran
 
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
-		b3TreeStats treeResult =
-			b3DynamicTree_BoxCast( world->broadPhase.trees + i, &input, filter.maskBits, false, RayCastCallback, &worldContext );
+		b3TreeStats treeResult = b3DynamicTree_CastFrom( world->broadPhase.trees + i, origin, point, translation, maxFraction,
+														 filter.maskBits, false, RayCastCallback, &worldContext );
 		result.nodeVisits += treeResult.nodeVisits;
 		result.leafVisits += treeResult.leafVisits;
 
@@ -3183,7 +3155,7 @@ b3RayResult b3World_CastRayClosest( b3WorldId worldId, b3Pos origin, b3Vec3 tran
 			break;
 		}
 
-		input.maxFraction = worldContext.fraction;
+		maxFraction = worldContext.fraction;
 	}
 
 	// Closed query, no user callback: record the inputs and the single result for the replay compare.
@@ -3308,17 +3280,16 @@ b3TreeStats b3World_CastShape( b3WorldId worldId, b3Pos origin, const b3ShapePro
 	worldContext.input.canEncroach = false;
 	worldContext.userContext = context;
 
-	// Bound the proxy in origin relative space then lift to a conservative world float box. The tree
-	// node boxes use the same directed rounding, so the swept box never clips a shape far from the
-	// origin. Per shape casts re-difference at full precision against the carried origin.
-	// MineBox3D: grown for the walk's own float tests (b3FarCastBox)
+	// Bound the proxy in origin relative space. MineBox3D: the tree is walked from the origin
+	// (b3DynamicTree_CastFrom), so the swept box never clips a shape far from the origin. Per shape
+	// casts re-difference at full precision against the carried origin.
 	b3AABB localBox = b3MakeAABB( proxy->points, proxy->count, proxy->radius );
-	b3BoxCastInput treeInput = { b3FarCastBox( localBox, origin, translation ), translation, 1.0f };
+	float maxFraction = 1.0f;
 
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
-		b3TreeStats treeResult = b3DynamicTree_BoxCast( world->broadPhase.trees + i, &treeInput, filter.maskBits, false,
-														b3ShapeCastCallback, &worldContext );
+		b3TreeStats treeResult = b3DynamicTree_CastFrom( world->broadPhase.trees + i, origin, localBox, translation, maxFraction,
+														 filter.maskBits, false, b3ShapeCastCallback, &worldContext );
 		treeStats.nodeVisits += treeResult.nodeVisits;
 		treeStats.leafVisits += treeResult.leafVisits;
 
@@ -3327,7 +3298,7 @@ b3TreeStats b3World_CastShape( b3WorldId worldId, b3Pos origin, const b3ShapePro
 			break;
 		}
 
-		treeInput.maxFraction = worldContext.fraction;
+		maxFraction = worldContext.fraction;
 	}
 
 	if ( world->recording != NULL )
@@ -3441,21 +3412,23 @@ float b3World_CastMover( b3WorldId worldId, b3Pos origin, const b3Capsule* mover
 	worldContext.input.maxFraction = 1.0f;
 	worldContext.input.canEncroach = mover->radius > 0.0f;
 
-	// Bound the capsule in origin relative space then lift to a conservative world float box
+	// Bound the capsule in origin relative space. MineBox3D: and walk the tree from the origin (b3DynamicTree_CastFrom):
+	// lifted to a world float box, it was walked a block out ten million blocks out.
 	b3Vec3 centers[2] = { mover->center1, mover->center2 };
-	b3BoxCastInput treeInput = { b3OffsetAABB( b3MakeAABB( centers, 2, mover->radius ), origin ), translation, 1.0f };
+	b3AABB localBox = b3MakeAABB( centers, 2, mover->radius );
+	float maxFraction = 1.0f;
 
 	for ( int i = 0; i < b3_bodyTypeCount; ++i )
 	{
-		b3DynamicTree_BoxCast( world->broadPhase.trees + i, &treeInput, filter.maskBits, false, MoverCastCallback,
-							   &worldContext );
+		b3DynamicTree_CastFrom( world->broadPhase.trees + i, origin, localBox, translation, maxFraction, filter.maskBits, false,
+								MoverCastCallback, &worldContext );
 
 		if ( worldContext.fraction == 0.0f )
 		{
 			break;
 		}
 
-		treeInput.maxFraction = worldContext.fraction;
+		maxFraction = worldContext.fraction;
 	}
 
 	if ( world->recording != NULL )
