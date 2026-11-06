@@ -63,6 +63,21 @@ b3MotorJointDef b3DefaultMotorJointDef( void )
 	return def;
 }
 
+b3MoverJointDef b3DefaultMoverJointDef( void )
+{
+	b3MoverJointDef def = { 0 };
+	def.base = b3DefaultJointDef();
+	return def;
+}
+
+b3PogoJointDef b3DefaultPogoJointDef( void )
+{
+	b3PogoJointDef def = { 0 };
+	def.base = b3DefaultJointDef();
+	def.normal = b3Vec3_axisY;
+	return def;
+}
+
 b3FilterJointDef b3DefaultFilterJointDef( void )
 {
 	b3FilterJointDef def = { 0 };
@@ -325,7 +340,8 @@ static b3JointPair b3CreateJoint( b3World* world, const b3JointDef* def, b3Joint
 	else
 	{
 		// joint connected between sleeping and/or static bodies
-		B3_ASSERT( bodyA->setIndex >= b3_firstSleepingSet || bodyB->setIndex >= b3_firstSleepingSet );
+		B3_ASSERT( bodyA->setIndex >= b3_firstSleepingSet ||
+				   bodyB->setIndex >= b3_firstSleepingSet );
 		B3_ASSERT( bodyA->setIndex != b3_staticSet || bodyB->setIndex != b3_staticSet );
 
 		// joint should go into the sleeping set (not static set)
@@ -521,6 +537,66 @@ b3JointId b3CreateMotorJoint( b3WorldId worldId, const b3MotorJointDef* def )
 	return jointId;
 }
 
+b3JointId b3CreateMoverJoint( b3WorldId worldId, const b3MoverJointDef* def )
+{
+	B3_CHECK_JOINT_DEF( def );
+	B3_ASSERT( b3IsValidVec3( def->linearVelocity ) );
+	B3_ASSERT( b3IsValidFloat( def->maxForce ) && def->maxForce >= 0.0f );
+
+	b3World* world = b3GetUnlockedWorldFromId( worldId );
+	if ( world == NULL )
+	{
+		return (b3JointId){ 0 };
+	}
+
+	b3JointPair pair = b3CreateJoint( world, &def->base, b3_moverJoint );
+	b3JointSim* joint = pair.jointSim;
+
+	joint->moverJoint = (b3MoverJoint){ 0 };
+	joint->moverJoint.linearVelocity = def->linearVelocity;
+	joint->moverJoint.maxForce = def->maxForce;
+
+	b3JointId jointId = { joint->jointId + 1, world->worldId, pair.joint->generation };
+	B3_REC_CREATE( world, CreateMoverJoint, jointId, worldId, *def );
+	return jointId;
+}
+
+b3JointId b3CreatePogoJoint( b3WorldId worldId, const b3PogoJointDef* def )
+{
+	B3_CHECK_JOINT_DEF( def );
+	B3_ASSERT( b3IsValidVec3( def->normal ) && b3IsNormalized( def->normal ) );
+	B3_ASSERT( b3IsValidFloat( def->restLength ) && def->restLength >= 0.0f );
+	B3_ASSERT( b3IsValidFloat( def->hertz ) && def->hertz >= 0.0f );
+	B3_ASSERT( b3IsValidFloat( def->dampingRatio ) && def->dampingRatio >= 0.0f );
+	B3_ASSERT( b3IsValidFloat( def->maxTensionForce ) && def->maxTensionForce >= 0.0f );
+	B3_ASSERT( b3IsValidFloat( def->maxCompressionForce ) && def->maxCompressionForce >= 0.0f );
+	B3_ASSERT( b3IsValidFloat( def->impulse ) );
+	B3_ASSERT( b3IsValidFloat( def->velocity ) );
+
+	b3World* world = b3GetUnlockedWorldFromId( worldId );
+	if ( world == NULL )
+	{
+		return (b3JointId){ 0 };
+	}
+
+	b3JointPair pair = b3CreateJoint( world, &def->base, b3_pogoJoint );
+	b3JointSim* joint = pair.jointSim;
+
+	joint->pogoJoint = (b3PogoJoint){ 0 };
+	joint->pogoJoint.normal = def->normal;
+	joint->pogoJoint.restLength = def->restLength;
+	joint->pogoJoint.hertz = def->hertz;
+	joint->pogoJoint.dampingRatio = def->dampingRatio;
+	joint->pogoJoint.maxTensionForce = def->maxTensionForce;
+	joint->pogoJoint.maxCompressionForce = def->maxCompressionForce;
+	joint->pogoJoint.impulse = def->impulse;
+	joint->pogoJoint.velocity = def->velocity;
+
+	b3JointId jointId = { joint->jointId + 1, world->worldId, pair.joint->generation };
+	B3_REC_CREATE( world, CreatePogoJoint, jointId, worldId, *def );
+	return jointId;
+}
+
 b3JointId b3CreateFilterJoint( b3WorldId worldId, const b3FilterJointDef* def )
 {
 	B3_CHECK_JOINT_DEF( def );
@@ -657,8 +733,10 @@ b3JointId b3CreateSphericalJoint( b3WorldId worldId, const b3SphericalJointDef* 
 
 	float lowerAngle = b3MinFloat( def->lowerTwistAngle, def->upperTwistAngle );
 	float upperAngle = b3MaxFloat( def->lowerTwistAngle, def->upperTwistAngle );
-	joint->sphericalJoint.lowerTwistAngle = b3ClampFloat( lowerAngle, -0.99f * B3_PI, 0.99f * B3_PI );
-	joint->sphericalJoint.upperTwistAngle = b3ClampFloat( upperAngle, -0.99f * B3_PI, 0.99f * B3_PI );
+	joint->sphericalJoint.lowerTwistAngle =
+		b3ClampFloat( lowerAngle, -0.99f * B3_PI, 0.99f * B3_PI );
+	joint->sphericalJoint.upperTwistAngle =
+		b3ClampFloat( upperAngle, -0.99f * B3_PI, 0.99f * B3_PI );
 
 	joint->sphericalJoint.maxMotorTorque = def->maxMotorTorque;
 	joint->sphericalJoint.motorVelocity = def->motorVelocity;
@@ -840,7 +918,8 @@ void b3DestroyJointInternal( b3World* world, b3Joint* joint, bool wakeBodies )
 
 	if ( setIndex == b3_awakeSet )
 	{
-		b3RemoveJointFromGraph( world, joint->edges[0].bodyId, joint->edges[1].bodyId, joint->colorIndex, localIndex );
+		b3RemoveJointFromGraph( world, joint->edges[0].bodyId, joint->edges[1].bodyId,
+								joint->colorIndex, localIndex );
 	}
 	else
 	{
@@ -1052,7 +1131,8 @@ bool b3Joint_IsAwake( b3JointId jointId )
 	return joint->setIndex == b3_awakeSet;
 }
 
-void b3GetJointReaction( b3World* world, b3JointSim* sim, float invTimeStep, float* force, float* torque )
+void b3GetJointReaction( b3World* world, b3JointSim* sim, float invTimeStep, float* force,
+						 float* torque )
 {
 	// MineBox3D: no case reads the bodies now (the spherical one did, from the solver's worker threads)
 	B3_UNUSED( world );
@@ -1077,15 +1157,18 @@ void b3GetJointReaction( b3World* world, b3JointSim* sim, float invTimeStep, flo
 		case b3_distanceJoint:
 		{
 			b3DistanceJoint* joint = &sim->distanceJoint;
-			linearImpulse = b3AbsFloat( joint->impulse + joint->lowerImpulse - joint->upperImpulse + joint->motorImpulse );
+			linearImpulse = b3AbsFloat( joint->impulse + joint->lowerImpulse - joint->upperImpulse +
+										joint->motorImpulse );
 		}
 		break;
 
 		case b3_motorJoint:
 		{
 			b3MotorJoint* joint = &sim->motorJoint;
-			linearImpulse = b3Length( b3Add( joint->linearVelocityImpulse, joint->linearSpringImpulse ) );
-			angularImpulse = b3Length( b3Add( joint->angularVelocityImpulse, joint->angularSpringImpulse ) );
+			linearImpulse =
+				b3Length( b3Add( joint->linearVelocityImpulse, joint->linearSpringImpulse ) );
+			angularImpulse =
+				b3Length( b3Add( joint->angularVelocityImpulse, joint->angularSpringImpulse ) );
 		}
 		break;
 
@@ -1137,9 +1220,25 @@ void b3GetJointReaction( b3World* world, b3JointSim* sim, float invTimeStep, flo
 			// todo probably wrong
 			b3WheelJoint* joint = &sim->wheelJoint;
 			b3Vec2 perpImpulse = joint->linearImpulse;
-			float axialImpulse = joint->suspensionSpringImpulse + joint->lowerSuspensionImpulse - joint->upperSuspensionImpulse;
-			linearImpulse = sqrtf( perpImpulse.x * perpImpulse.x + perpImpulse.y * perpImpulse.y + axialImpulse * axialImpulse );
+			float axialImpulse = joint->suspensionSpringImpulse + joint->lowerSuspensionImpulse -
+								 joint->upperSuspensionImpulse;
+			linearImpulse = sqrtf( perpImpulse.x * perpImpulse.x + perpImpulse.y * perpImpulse.y +
+								   axialImpulse * axialImpulse );
 			angularImpulse = b3AbsFloat( joint->spinImpulse );
+		}
+		break;
+
+		case b3_moverJoint:
+		{
+			b3MoverJoint* joint = &sim->moverJoint;
+			linearImpulse = b3Length2( joint->impulse );
+		}
+		break;
+
+		case b3_pogoJoint:
+		{
+			b3PogoJoint* joint = &sim->pogoJoint;
+			linearImpulse = b3AbsFloat( joint->impulse );
 		}
 		break;
 
@@ -1189,6 +1288,12 @@ static b3Vec3 b3GetJointConstraintForce( b3World* world, b3Joint* joint )
 		case b3_wheelJoint:
 			return b3GetWheelJointForce( world, base );
 
+		case b3_moverJoint:
+			return b3GetMoverJointForce( world, base );
+
+		case b3_pogoJoint:
+			return b3GetPogoJointForce( world, base );
+
 		// MineBox3D
 		case b3_constraintJoint:
 			return b3GetConstraintJointForce( world, base );
@@ -1231,6 +1336,10 @@ static b3Vec3 b3GetJointConstraintTorque( b3World* world, b3Joint* joint )
 
 		case b3_wheelJoint:
 			return b3GetWheelJointTorque( world, base );
+
+		case b3_moverJoint:
+		case b3_pogoJoint:
+			return b3Vec3_zero;
 
 		// MineBox3D
 		case b3_constraintJoint:
@@ -1304,6 +1413,12 @@ float b3Joint_GetLinearSeparation( b3JointId jointId )
 		case b3_motorJoint:
 			return 0.0f;
 
+		case b3_moverJoint:
+			return 0.0f;
+
+		case b3_pogoJoint:
+			return 0.0f;
+
 		case b3_filterJoint:
 			return 0.0f;
 
@@ -1329,7 +1444,8 @@ float b3Joint_GetLinearSeparation( b3JointId jointId )
 				}
 			}
 
-			return sqrtf( perpendicularSeparation * perpendicularSeparation + limitSeparation * limitSeparation );
+			return sqrtf( perpendicularSeparation * perpendicularSeparation +
+						  limitSeparation * limitSeparation );
 		}
 
 		case b3_revoluteJoint:
@@ -1371,7 +1487,8 @@ float b3Joint_GetLinearSeparation( b3JointId jointId )
 				}
 			}
 
-			return sqrtf( perpendicularSeparation * perpendicularSeparation + limitSeparation * limitSeparation );
+			return sqrtf( perpendicularSeparation * perpendicularSeparation +
+						  limitSeparation * limitSeparation );
 		}
 
 		// MineBox3D
@@ -1415,6 +1532,12 @@ float b3Joint_GetAngularSeparation( b3JointId jointId )
 			return 0.0f;
 
 		case b3_motorJoint:
+			return 0.0f;
+
+		case b3_moverJoint:
+			return 0.0f;
+
+		case b3_pogoJoint:
 			return 0.0f;
 
 		case b3_filterJoint:
@@ -1573,6 +1696,14 @@ void b3PrepareJoint( b3JointSim* joint, b3StepContext* context )
 			b3PrepareWheelJoint( joint, context );
 			break;
 
+		case b3_moverJoint:
+			b3PrepareMoverJoint( joint, context );
+			break;
+
+		case b3_pogoJoint:
+			b3PreparePogoJoint( joint, context );
+			break;
+
 		// MineBox3D
 		case b3_constraintJoint:
 			b3PrepareConstraintJoint( joint, context );
@@ -1620,6 +1751,14 @@ void b3WarmStartJoint( b3JointSim* joint, b3StepContext* context )
 
 		case b3_wheelJoint:
 			b3WarmStartWheelJoint( joint, context );
+			break;
+
+		case b3_moverJoint:
+			b3WarmStartMoverJoint( joint, context );
+			break;
+
+		case b3_pogoJoint:
+			b3WarmStartPogoJoint( joint, context );
 			break;
 
 		// MineBox3D
@@ -1671,6 +1810,14 @@ void b3SolveJoint( b3JointSim* joint, b3StepContext* context, bool useBias )
 
 		case b3_wheelJoint:
 			b3SolveWheelJoint( joint, context, useBias );
+			break;
+
+		case b3_moverJoint:
+			b3SolveMoverJoint( joint, context );
+			break;
+
+		case b3_pogoJoint:
+			b3SolvePogoJoint( joint, context, useBias );
 			break;
 
 		// MineBox3D
@@ -1809,6 +1956,14 @@ void b3DrawJoint( b3DebugDraw* draw, b3World* world, b3Joint* joint )
 			b3DrawWheelJoint( draw, jointSim, transformA, transformB, scale );
 			break;
 
+		case b3_moverJoint:
+			b3DrawMoverJoint( draw, world, jointSim, transformA, transformB );
+			break;
+
+		case b3_pogoJoint:
+			b3DrawPogoJoint( draw, world, jointSim, transformA, transformB, scale );
+			break;
+
 		// MineBox3D
 		case b3_constraintJoint:
 			b3DrawConstraintJoint( draw, jointSim, transformA, transformB, scale );
@@ -1824,10 +1979,12 @@ void b3DrawJoint( b3DebugDraw* draw, b3World* world, b3Joint* joint )
 	if ( draw->drawGraphColors )
 	{
 		b3HexColor graphColors[B3_GRAPH_COLOR_COUNT] = {
-			b3_colorRed,	b3_colorOrange, b3_colorYellow,	   b3_colorGreen,	  b3_colorCyan,		b3_colorBlue,
-			b3_colorViolet, b3_colorPink,	b3_colorChocolate, b3_colorGoldenRod, b3_colorCoral,	b3_colorRosyBrown,
-			b3_colorAqua,	b3_colorPeru,	b3_colorLime,	   b3_colorGold,	  b3_colorPlum,		b3_colorSnow,
-			b3_colorTeal,	b3_colorKhaki,	b3_colorSalmon,	   b3_colorPeachPuff, b3_colorHoneyDew, b3_colorBlack,
+			b3_colorRed,	   b3_colorOrange,	  b3_colorYellow,	b3_colorGreen,
+			b3_colorCyan,	   b3_colorBlue,	  b3_colorViolet,	b3_colorPink,
+			b3_colorChocolate, b3_colorGoldenRod, b3_colorCoral,	b3_colorRosyBrown,
+			b3_colorAqua,	   b3_colorPeru,	  b3_colorLime,		b3_colorGold,
+			b3_colorPlum,	   b3_colorSnow,	  b3_colorTeal,		b3_colorKhaki,
+			b3_colorSalmon,	   b3_colorPeachPuff, b3_colorHoneyDew, b3_colorBlack,
 		};
 
 		int colorIndex = joint->colorIndex;
@@ -1838,13 +1995,14 @@ void b3DrawJoint( b3DebugDraw* draw, b3World* world, b3Joint* joint )
 		}
 	}
 
-	if ( draw->drawJointExtras )
+	if ( draw->drawJointExtras && joint->type != b3_moverJoint && joint->type != b3_pogoJoint )
 	{
 		b3Vec3 force = b3GetJointConstraintForce( world, joint );
 		b3Vec3 torque = b3GetJointConstraintTorque( world, joint );
 		b3Pos p = b3LerpPosition( pA, pB, 0.5f );
 
-		draw->DrawSegmentFcn( p, b3OffsetPos( p, b3MulSV( 0.001f, force ) ), b3_colorAzure, draw->context );
+		draw->DrawSegmentFcn( p, b3OffsetPos( p, b3MulSV( draw->forceScale, force ) ),
+							  b3_colorAzure, draw->context );
 
 		char buffer[64];
 		snprintf( buffer, 64, "f = %g, t = %g", b3Length( force ), b3Length( torque ) );
