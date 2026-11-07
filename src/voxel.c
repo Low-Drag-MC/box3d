@@ -825,10 +825,78 @@ void b3QueryVoxel( const b3VoxelSection* section, b3AABB localBounds, b3MeshQuer
 	b3QueryVoxelRects( section, localBounds, false, b3QueryRectFcn, &query );
 }
 
+// Whether the point q, in the section's cell units, is inside a box of the cell it falls in: this section's or a
+// neighbor's.
+static bool b3VoxelSolidAt( const b3VoxelSection* section, b3Vec3 q )
+{
+	int x = b3VoxelFloor( q.x ), y = b3VoxelFloor( q.y ), z = b3VoxelFloor( q.z );
+	uint16_t id = b3VoxelCellAt( section, x, y, z );
+	if ( id == 0 )
+	{
+		return false;
+	}
+
+	const b3VoxelGrid* grid = section->grid;
+	const b3VoxelCollider* collider = grid->colliders.data + id;
+	b3Vec3 local = { q.x - (float)x, q.y - (float)y, q.z - (float)z };
+	for ( int k = 0; k < collider->boxCount; ++k )
+	{
+		const b3VoxelBox* box = grid->boxes.data + collider->boxStart + k;
+		if ( local.x >= box->lower.x && local.x <= box->upper.x && local.y >= box->lower.y && local.y <= box->upper.y &&
+			 local.z >= box->lower.z && local.z <= box->upper.z )
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// How far past a seam, in cells, its other side is looked at
+#define B3_VOXEL_SEAM_PROBE 1.0e-3f
+
+// A ray lying on a box face along an axis it does not move on runs along that face, which is no hit — unless what is
+// across the face is solid as well: the seam between two solid boxes is no face, and a ray straight down onto a floor
+// at a whole-numbered coordinate runs between two of its blocks. Asked just inside the box the ray enters at t0 and
+// just across each seam, and across both where it runs along an edge.
+static bool b3RunsAlongAFace( const b3VoxelSection* section, b3Vec3 origin, b3Vec3 translation, float t0, const int seam[3] )
+{
+	b3Vec3 inside = b3MulAdd( origin, t0 + B3_VOXEL_SEAM_PROBE / b3Length( translation ), translation );
+	int axes[3];
+	int count = 0;
+	for ( int axis = 0; axis < 3; ++axis )
+	{
+		if ( seam[axis] != 0 )
+		{
+			axes[count++] = axis;
+		}
+	}
+
+	for ( int across = 1; across < ( 1 << count ); ++across )
+	{
+		b3Vec3 probe = inside;
+		for ( int i = 0; i < count; ++i )
+		{
+			if ( across & ( 1 << i ) )
+			{
+				int axis = axes[i];
+				b3VoxelSetAxis( &probe, axis, b3VoxelAxis( probe, axis ) + (float)seam[axis] * B3_VOXEL_SEAM_PROBE );
+			}
+		}
+
+		if ( b3VoxelSolidAt( section, probe ) == false )
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
 // Ray against the boxes, walking the cells along the ray. A box the ray starts inside or on is passed
 // through: Box3D's closest ray drops a hit at fraction 0 by dropping the whole shape, and a whole section is
 // one shape, so a ray starting on a block top would otherwise miss every block of the section below it. A
-// ray skimming along a face does not hit it.
+// ray skimming along a face does not hit it; one along a seam between solid boxes does (b3RunsAlongAFace).
 b3CastOutput b3RayCastVoxel( const b3VoxelSection* section, const b3RayCastInput* input )
 {
 	b3CastOutput output = { 0 };
@@ -912,6 +980,7 @@ b3CastOutput b3RayCastVoxel( const b3VoxelSection* section, const b3RayCastInput
 				float t0 = -FLT_MAX, t1 = FLT_MAX;
 				int face = 0;
 				bool miss = false;
+				int seam[3] = { 0, 0, 0 };
 				for ( int axis = 0; axis < 3 && miss == false; ++axis )
 				{
 					float o = b3VoxelAxis( origin, axis );
@@ -920,7 +989,8 @@ b3CastOutput b3RayCastVoxel( const b3VoxelSection* section, const b3RayCastInput
 					float upper = (float)cell[axis] + b3VoxelAxis( box->upper, axis );
 					if ( b3AbsFloat( d ) < FLT_EPSILON )
 					{
-						miss = o <= lower || o >= upper;
+						miss = o < lower || o > upper;
+						seam[axis] = o == lower ? -1 : ( o == upper ? 1 : 0 );
 						continue;
 					}
 
@@ -946,6 +1016,11 @@ b3CastOutput b3RayCastVoxel( const b3VoxelSection* section, const b3RayCastInput
 
 				// Started inside or on the box: pass through it
 				if ( miss || t0 <= 0.0f || t0 > input->maxFraction )
+				{
+					continue;
+				}
+
+				if ( ( seam[0] | seam[1] | seam[2] ) != 0 && b3RunsAlongAFace( section, origin, translation, t0, seam ) )
 				{
 					continue;
 				}
