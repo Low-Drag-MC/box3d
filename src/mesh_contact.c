@@ -1565,6 +1565,25 @@ static int b3CollideMeshTriangles( b3Cluster** clustersOut, const b3Shape* shape
 				b3BuildTriangleAndHullFaceContact( manifold, pointCapacity, vertices, hullB, &cache->satCache,
 												   enableSpeculative );
 
+				// MineBox3D: a face contact's point behind a voxel face is the hull reaching into the terrain, so it has
+				// to be in the terrain's solid. A box whose side is flush with a cell edge touches the riser of a stair
+				// beyond it side on, and the snap measured that riser against the far side of the box, in the air
+				// metres away: a slab landing on stairs was flung sideways.
+				if ( voxel != NULL )
+				{
+					int kept = 0;
+					for ( int i = 0; i < manifold->pointCount; ++i )
+					{
+						b3LocalManifoldPoint* mp = manifold->points + i;
+						if ( mp->separation >= 0.0f ||
+							 b3VoxelSolidAt( shapeA->voxel, b3InvTransformPoint( transformAtoB, mp->point ) ) )
+						{
+							manifold->points[kept++] = *mp;
+						}
+					}
+					manifold->pointCount = kept;
+				}
+
 				// MineBox3D: not for a voxel triangle, a voxel surface has no boundary edge
 				if ( rawSeparation > 0.0f && voxel == NULL )
 				{
