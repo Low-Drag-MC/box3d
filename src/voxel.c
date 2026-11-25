@@ -33,6 +33,16 @@ static bool s_warnedRects = false;
 
 static b3VoxelSection* b3FindSection( const b3VoxelGrid* grid, int sx, int sy, int sz );
 
+// A section's corner in world space, whole-numbered and exact in either precision
+static inline b3Pos b3SectionOrigin( int sx, int sy, int sz )
+{
+#if defined( BOX3D_DOUBLE_PRECISION )
+	return (b3Pos){ 16.0 * sx, 16.0 * sy, 16.0 * sz };
+#else
+	return (b3Pos){ 16.0f * (float)sx, 16.0f * (float)sy, 16.0f * (float)sz };
+#endif
+}
+
 static inline float b3VoxelAxis( b3Vec3 v, int axis )
 {
 	return axis == 0 ? v.x : ( axis == 1 ? v.y : v.z );
@@ -1769,7 +1779,7 @@ int b3VoxelGrid_GetColliderCount( const b3VoxelGrid* grid )
 static void b3InvalidateSectionContacts( b3World* world, b3VoxelSection* section, b3AABB localRegion )
 {
 	b3Body* body = b3GetBodyFullId( world, section->bodyId );
-	b3Pos origin = { 16.0 * section->sx, 16.0 * section->sy, 16.0 * section->sz };
+	b3Pos origin = b3SectionOrigin( section->sx, section->sy, section->sz );
 	b3AABB region = b3OffsetAABB( localRegion, origin );
 
 	int contactKey = body->headContactKey;
@@ -1820,7 +1830,7 @@ static bool b3CollectBodyFcn( int proxyId, uint64_t userData, void* context )
 // Wake the bodies in a region of a section that has no contacts yet (it was just made).
 static void b3WakeBodiesInRegion( b3World* world, b3VoxelSection* section, b3AABB localRegion )
 {
-	b3Pos origin = { 16.0 * section->sx, 16.0 * section->sy, 16.0 * section->sz };
+	b3Pos origin = b3SectionOrigin( section->sx, section->sy, section->sz );
 	b3AABB region = b3OffsetAABB( localRegion, origin );
 
 	b3WakeQueryContext query = { world, { 0 } };
@@ -1868,7 +1878,7 @@ static b3VoxelSection* b3CreateSection( b3VoxelGrid* grid, int sx, int sy, int s
 
 	b3BodyDef bodyDef = b3DefaultBodyDef();
 	bodyDef.type = b3_staticBody;
-	bodyDef.position = (b3Pos){ 16.0 * sx, 16.0 * sy, 16.0 * sz };
+	bodyDef.position = b3SectionOrigin( sx, sy, sz );
 	bodyDef.userData = grid->def.bodyUserData;
 	section->bodyId = b3CreateBody( grid->worldId, &bodyDef );
 	section->shapeId = b3CreateVoxelShape( section->bodyId, &grid->def.shapeDef, section );
