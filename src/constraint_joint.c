@@ -857,12 +857,11 @@ b3Vec3 b3GetConstraintJointTorque( b3World* world, b3JointSim* base )
 	return b3MulSV( world->inv_h, angular );
 }
 
-void b3GetConstraintJointReaction( b3JointSim* base, float* linearImpulse, float* angularImpulse )
+float b3GetConstraintJointLinearImpulse( b3JointSim* base )
 {
 	b3Vec3 linear, angular;
 	b3GetConstraintImpulses( &base->constraintJoint, &linear, &angular );
-	*linearImpulse = b3Length( linear );
-	*angularImpulse = b3Length( angular );
+	return b3Length( linear );
 }
 
 float b3GetConstraintJointLinearSeparation( b3World* world, b3JointSim* base )
@@ -956,8 +955,8 @@ void b3PrepareConstraintJoint( b3JointSim* base, b3StepContext* context )
 	b3Body* bodyB = b3Array_Get( world->bodies, base->bodyIdB );
 
 	B3_ASSERT( bodyA->setIndex == b3_awakeSet || bodyB->setIndex == b3_awakeSet );
-	b3SolverSet* setA = b3Array_Get( world->solverSets, bodyA->setIndex );
-	b3SolverSet* setB = b3Array_Get( world->solverSets, bodyB->setIndex );
+	b3SolverSet* setA = b3GetFixedSolverSet( world, bodyA->setIndex );
+	b3SolverSet* setB = b3GetFixedSolverSet( world, bodyB->setIndex );
 
 	int localIndexA = bodyA->localIndex;
 	int localIndexB = bodyB->localIndex;

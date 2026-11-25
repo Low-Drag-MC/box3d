@@ -106,10 +106,72 @@ b3ShapeId b3CreateVoxelShape( b3BodyId bodyId, const b3ShapeDef* def, const b3Vo
 
 b3AABB b3ComputeVoxelAABB( const b3VoxelSection* section, b3Transform transform );
 
-// The exposed triangles overlapping local bounds, sorted by key, with edge flags and vertex numbers
-// that are consistent across the returned set. Returns the count.
-int b3CollectVoxelContactTriangles( const b3VoxelSection* section, b3AABB localBounds, int* keys, b3Triangle* triangles,
-									int capacity, b3Arena* arena );
+// A contact's triangle: half an exposed rectangle, in the section's frame, with what borders it, for the mesh ghost
+// collision tests (mesh_contact.c). Edge i runs from vertex i to vertex i + 1.
+typedef struct b3VoxelTriangle
+{
+	b3Vec3 vertices[3];
+
+	// The outward normal of the surface across each edge: the face's own where it carries on flat, the outward tangent
+	// where the solid drops away, its opposite where a wall rises
+	b3Vec3 neighborNormals[3];
+
+	// Per vertex, the solid octants around it: bit (x > 0) | (y > 0) << 1 | (z > 0) << 2
+	uint8_t vertexOctants[3];
+} b3VoxelTriangle;
+
+// Is normal, in the section's frame, in the normal cone of a vertex with these solid octants? It may not lean into
+// any of them by more than tolerance along an axis, the voxel form of a mesh vertex ring (b3IsInMeshVertexRing).
+static inline bool b3IsInVoxelVertexCone( uint8_t octants, b3Vec3 normal, float tolerance )
+{
+	for ( int octant = 0; octant < 8; ++octant )
+	{
+		if ( ( octants & ( 1 << octant ) ) == 0 )
+		{
+			continue;
+		}
+
+		float x = ( octant & 1 ) ? normal.x : -normal.x;
+		float y = ( octant & 2 ) ? normal.y : -normal.y;
+		float z = ( octant & 4 ) ? normal.z : -normal.z;
+		if ( x > tolerance || y > tolerance || z > tolerance )
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+// A corner (one solid octant) or a point on a straight edge (two that differ along one axis). Flat and concave
+// vertices are not convex, as a mesh's (b3IsConvexVertex).
+static inline bool b3IsVoxelVertexConvex( uint8_t octants )
+{
+	int count = 0;
+	int first = -1, second = -1;
+	for ( int octant = 0; octant < 8; ++octant )
+	{
+		if ( octants & ( 1 << octant ) )
+		{
+			first = count == 0 ? octant : first;
+			second = count == 1 ? octant : second;
+			count += 1;
+		}
+	}
+
+	if ( count == 1 )
+	{
+		return true;
+	}
+
+	int differ = first ^ second;
+	return count == 2 && ( differ & ( differ - 1 ) ) == 0;
+}
+
+// The exposed triangles overlapping local bounds, sorted by key, with their neighbors. The two arrays come from the
+// arena, grown as needed. Returns the count.
+int b3CollectVoxelContactTriangles( const b3VoxelSection* section, b3AABB localBounds, b3Arena* arena, int** keys,
+									b3VoxelTriangle** triangles );
 
 // The exposed triangles overlapping local bounds, for continuous collision and queries.
 void b3QueryVoxel( const b3VoxelSection* section, b3AABB localBounds, b3MeshQueryFcn* fcn, void* context );
@@ -130,6 +192,9 @@ int b3CollideMoverAndVoxel( b3PlaneResult* planes, int capacity, const b3VoxelSe
 // the nearest open face, in frame B like the mesh manifolds. Returns true if it wrote one.
 bool b3ComputeVoxelRescueManifold( const b3VoxelSection* section, const b3Shape* shapeB, b3Transform transformAtoB,
 								   b3LocalManifold* manifold, int capacity );
+
+// Whether a point in the section's frame is inside a box of the cell it falls in: this section's or a neighbor's.
+bool b3VoxelSolidAt( const b3VoxelSection* section, b3Vec3 point );
 
 // The surface material of a feature key's cell.
 const b3SurfaceMaterial* b3GetVoxelMaterial( const b3VoxelSection* section, int key, const b3SurfaceMaterial* fallback );

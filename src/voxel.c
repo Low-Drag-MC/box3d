@@ -30,7 +30,6 @@
 #define B3_VOXEL_RESCUE_SEARCH 4
 
 static bool s_warnedRects = false;
-static bool s_warnedTriangles = false;
 
 static b3VoxelSection* b3FindSection( const b3VoxelGrid* grid, int sx, int sy, int sz );
 
@@ -624,10 +623,54 @@ static void b3MakeRectTriangles( int x, int y, int z, int d, float w, b3VoxelRec
 
 static const int b3_voxelFlatEdges[3] = { b3_flatEdge1, b3_flatEdge2, b3_flatEdge3 };
 
+// How far off an edge or a vertex its surroundings are looked at, in cells
+#define B3_VOXEL_NEIGHBOR_PROBE 1.0e-3f
+
+// The outward normal of the surface across the edge from a to b of a face with this normal: looked at just across
+// the edge, above and below the face's plane
+static b3Vec3 b3VoxelNeighborNormal( const b3VoxelSection* section, b3Vec3 a, b3Vec3 b, b3Vec3 normal )
+{
+	b3Vec3 outward = b3Normalize( b3Cross( b3Sub( b, a ), normal ) );
+	b3Vec3 across = b3MulAdd( b3Lerp( a, b, 0.5f ), B3_VOXEL_NEIGHBOR_PROBE, outward );
+	if ( b3VoxelSolidAt( section, b3MulAdd( across, B3_VOXEL_NEIGHBOR_PROBE, normal ) ) )
+	{
+		// A wall rises from the edge
+		return b3Neg( outward );
+	}
+
+	if ( b3VoxelSolidAt( section, b3MulSub( across, B3_VOXEL_NEIGHBOR_PROBE, normal ) ) )
+	{
+		// The face carries on
+		return normal;
+	}
+
+	// The solid drops away
+	return outward;
+}
+
+static uint8_t b3VoxelVertexOctants( const b3VoxelSection* section, b3Vec3 vertex )
+{
+	uint8_t octants = 0;
+	for ( int octant = 0; octant < 8; ++octant )
+	{
+		b3Vec3 probe = {
+			vertex.x + ( ( octant & 1 ) ? B3_VOXEL_NEIGHBOR_PROBE : -B3_VOXEL_NEIGHBOR_PROBE ),
+			vertex.y + ( ( octant & 2 ) ? B3_VOXEL_NEIGHBOR_PROBE : -B3_VOXEL_NEIGHBOR_PROBE ),
+			vertex.z + ( ( octant & 4 ) ? B3_VOXEL_NEIGHBOR_PROBE : -B3_VOXEL_NEIGHBOR_PROBE ),
+		};
+		if ( b3VoxelSolidAt( section, probe ) )
+		{
+			octants |= (uint8_t)( 1 << octant );
+		}
+	}
+	return octants;
+}
+
 typedef struct b3VoxelCollectContext
 {
+	b3Arena* arena;
 	int* keys;
-	b3Triangle* triangles;
+	b3VoxelTriangle* triangles;
 	int capacity;
 	int count;
 } b3VoxelCollectContext;
@@ -635,38 +678,55 @@ typedef struct b3VoxelCollectContext
 static bool b3CollectRectFcn( const b3VoxelSection* section, int x, int y, int z, int k, int d, int r, float w, b3VoxelRect rect,
 							  const bool* flat, void* context )
 {
-	B3_UNUSED( section );
+	B3_UNUSED( flat );
 	b3VoxelCollectContext* collect = context;
 	if ( collect->count + 2 > collect->capacity )
 	{
-		if ( s_warnedTriangles == false )
-		{
-			b3Log( "WARNING: complex voxel terrain detected, triangle buffer capacity of %d reached", collect->capacity );
-			s_warnedTriangles = true;
-		}
-		return false;
+		int capacity = 2 * collect->capacity;
+		int* keys = b3Bump( collect->arena, capacity * (int)sizeof( int ) );
+		b3VoxelTriangle* triangles = b3Bump( collect->arena, capacity * (int)sizeof( b3VoxelTriangle ) );
+		memcpy( keys, collect->keys, collect->count * sizeof( int ) );
+		memcpy( triangles, collect->triangles, collect->count * sizeof( b3VoxelTriangle ) );
+		collect->keys = keys;
+		collect->triangles = triangles;
+		collect->capacity = capacity;
 	}
 
 	b3Vec3 vertices[2][3];
 	int sides[2][3];
 	b3MakeRectTriangles( x, y, z, d, w, rect, vertices, sides );
 
+	// The rectangle's four sides and corners are shared by its two triangles
+	int axis = d >> 1;
+	b3Vec3 normal = b3Vec3_zero;
+	b3VoxelSetAxis( &normal, axis, ( d & 1 ) ? 1.0f : -1.0f );
+	b3Vec3 sideNormals[4];
+	bool sideDone[4] = { false, false, false, false };
+
 	int cell = b3VoxelCellIndex( x, y, z );
 	for ( int t = 0; t < 2; ++t )
 	{
-		b3Triangle* triangle = collect->triangles + collect->count;
-		triangle->vertices[0] = vertices[t][0];
-		triangle->vertices[1] = vertices[t][1];
-		triangle->vertices[2] = vertices[t][2];
-		triangle->i1 = triangle->i2 = triangle->i3 = 0;
-		triangle->flags = 0;
+		b3VoxelTriangle* triangle = collect->triangles + collect->count;
 		for ( int e = 0; e < 3; ++e )
 		{
+			b3Vec3 a = vertices[t][e], b = vertices[t][( e + 1 ) % 3];
+			triangle->vertices[e] = a;
+			triangle->vertexOctants[e] = b3VoxelVertexOctants( section, a );
+
 			int side = sides[t][e];
-			if ( side < 0 || flat[side] )
+			if ( side < 0 )
 			{
-				triangle->flags |= b3_voxelFlatEdges[e];
+				// The diagonal: the other triangle of the rectangle
+				triangle->neighborNormals[e] = normal;
+				continue;
 			}
+
+			if ( sideDone[side] == false )
+			{
+				sideNormals[side] = b3VoxelNeighborNormal( section, a, b, normal );
+				sideDone[side] = true;
+			}
+			triangle->neighborNormals[e] = sideNormals[side];
 		}
 
 		collect->keys[collect->count] = B3_VOXEL_KEY( cell, k, d, r, t );
@@ -676,64 +736,23 @@ static bool b3CollectRectFcn( const b3VoxelSection* section, int x, int y, int z
 	return true;
 }
 
-static uint64_t b3QuantizeVoxelPoint( b3Vec3 p )
-{
-	// Section local points are in [-1, 17]: 2048 steps per cell fits 21 bits per axis
-	uint64_t x = (uint64_t)lroundf( ( p.x + 2.0f ) * 2048.0f );
-	uint64_t y = (uint64_t)lroundf( ( p.y + 2.0f ) * 2048.0f );
-	uint64_t z = (uint64_t)lroundf( ( p.z + 2.0f ) * 2048.0f );
-	return ( x << 42 ) | ( y << 21 ) | z;
-}
+#define B3_VOXEL_INITIAL_TRIANGLE_CAPACITY 64
 
-int b3CollectVoxelContactTriangles( const b3VoxelSection* section, b3AABB localBounds, int* keys, b3Triangle* triangles,
-									int capacity, b3Arena* arena )
+int b3CollectVoxelContactTriangles( const b3VoxelSection* section, b3AABB localBounds, b3Arena* arena, int** keys,
+									b3VoxelTriangle** triangles )
 {
-	b3VoxelCollectContext context = { keys, triangles, capacity, 0 };
+	b3VoxelCollectContext context = {
+		.arena = arena,
+		.keys = b3Bump( arena, B3_VOXEL_INITIAL_TRIANGLE_CAPACITY * (int)sizeof( int ) ),
+		.triangles = b3Bump( arena, B3_VOXEL_INITIAL_TRIANGLE_CAPACITY * (int)sizeof( b3VoxelTriangle ) ),
+		.capacity = B3_VOXEL_INITIAL_TRIANGLE_CAPACITY,
+		.count = 0,
+	};
 	b3QueryVoxelRects( section, localBounds, true, b3CollectRectFcn, &context );
 
-	int count = context.count;
-	if ( count == 0 )
-	{
-		return 0;
-	}
-
-	// Number the vertices by position so the ghost collision filter can tell when two triangles share
-	// an edge or a vertex. Only needs to agree within this set.
-	int tableCapacity = 1;
-	while ( tableCapacity < 6 * count )
-	{
-		tableCapacity <<= 1;
-	}
-
-	uint64_t* tableKeys = b3Bump( arena, tableCapacity * (int)sizeof( uint64_t ) );
-	int* tableValues = b3Bump( arena, tableCapacity * (int)sizeof( int ) );
-	memset( tableValues, 0xFF, tableCapacity * sizeof( int ) );
-	int nextId = 0;
-
-	for ( int i = 0; i < count; ++i )
-	{
-		int* ids[3] = { &triangles[i].i1, &triangles[i].i2, &triangles[i].i3 };
-		for ( int j = 0; j < 3; ++j )
-		{
-			uint64_t key = b3QuantizeVoxelPoint( triangles[i].vertices[j] );
-			uint64_t hash = key * 0x9E3779B97F4A7C15ull;
-			int slot = (int)( ( hash >> 32 ) & (uint64_t)( tableCapacity - 1 ) );
-			while ( tableValues[slot] != -1 && tableKeys[slot] != key )
-			{
-				slot = ( slot + 1 ) & ( tableCapacity - 1 );
-			}
-
-			if ( tableValues[slot] == -1 )
-			{
-				tableKeys[slot] = key;
-				tableValues[slot] = nextId++;
-			}
-
-			*ids[j] = tableValues[slot];
-		}
-	}
-
-	return count;
+	*keys = context.keys;
+	*triangles = context.triangles;
+	return context.count;
 }
 
 typedef struct b3VoxelDebugContext
@@ -825,9 +844,7 @@ void b3QueryVoxel( const b3VoxelSection* section, b3AABB localBounds, b3MeshQuer
 	b3QueryVoxelRects( section, localBounds, false, b3QueryRectFcn, &query );
 }
 
-// Whether the point q, in the section's cell units, is inside a box of the cell it falls in: this section's or a
-// neighbor's.
-static bool b3VoxelSolidAt( const b3VoxelSection* section, b3Vec3 q )
+bool b3VoxelSolidAt( const b3VoxelSection* section, b3Vec3 q )
 {
 	int x = b3VoxelFloor( q.x ), y = b3VoxelFloor( q.y ), z = b3VoxelFloor( q.z );
 	uint16_t id = b3VoxelCellAt( section, x, y, z );
@@ -1481,10 +1498,7 @@ bool b3ComputeVoxelRescueManifold( const b3VoxelSection* section, const b3Shape*
 	manifold->triangleNormal = normal;
 	manifold->pointCount = pointCount;
 	manifold->triangleIndex = B3_VOXEL_KEY( b3VoxelCellIndex( x, y, z ), boxIndex, bestFace, B3_VOXEL_RESCUE_RECT, 1 );
-	manifold->i1 = manifold->i2 = manifold->i3 = -1;
-	manifold->squaredDistance = 0.0f;
 	manifold->feature = b3_featureTriangleFace;
-	manifold->triangleFlags = 0;
 
 	for ( int i = 0; i < pointCount; ++i )
 	{
@@ -1493,6 +1507,8 @@ bool b3ComputeVoxelRescueManifold( const b3VoxelSection* section, const b3Shape*
 		mp->separation = b3Dot( b3Sub( points[i], planePoint ), normal );
 		mp->pair = b3MakeFeaturePair( b3_featureShapeB, pointIds[i], b3_featureShapeA, bestFace );
 		mp->triangleIndex = manifold->triangleIndex;
+		mp->triangleFeature = b3_featureTriangleFace;
+		mp->meshFlags = 0;
 	}
 
 	return true;
