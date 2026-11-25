@@ -120,6 +120,12 @@ static inline uint16_t b3VoxelCellAt( const b3VoxelSection* section, int x, int 
 	return neighbor != NULL ? neighbor->cells[b3VoxelCellIndex( x, y, z )] : 0;
 }
 
+// Whether a point in section units is in the cells b3VoxelCellAt reaches; false for NaN too
+static inline bool b3VoxelInReach( b3Vec3 q )
+{
+	return q.x >= -16.0f && q.x < 32.0f && q.y >= -16.0f && q.y < 32.0f && q.z >= -16.0f && q.z < 32.0f;
+}
+
 static inline b3VoxelRect b3BoxFaceRect( const b3VoxelBox* box, int axis )
 {
 	int u = ( axis + 1 ) % 3;
@@ -856,6 +862,11 @@ void b3QueryVoxel( const b3VoxelSection* section, b3AABB localBounds, b3MeshQuer
 
 bool b3VoxelSolidAt( const b3VoxelSection* section, b3Vec3 q )
 {
+	if ( b3VoxelInReach( q ) == false )
+	{
+		return false;
+	}
+
 	int x = b3VoxelFloor( q.x ), y = b3VoxelFloor( q.y ), z = b3VoxelFloor( q.z );
 	uint16_t id = b3VoxelCellAt( section, x, y, z );
 	if ( id == 0 )
