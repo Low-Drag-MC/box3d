@@ -845,6 +845,7 @@ static b3NeighborResult b3TestNeighbors( const b3Shape* shape, int triangleIndex
 	float tolerance = B3_NEIGHBOR_TOLERANCE;
 	bool admit = true;
 	bool convex = false;
+	bool concave = false;
 
 	for ( int i = 0; i < edgeCount; ++i )
 	{
@@ -864,6 +865,14 @@ static b3NeighborResult b3TestNeighbors( const b3Shape* shape, int triangleIndex
 
 		// Convex if at least one edge is convex.
 		convex = convex || b3Dot( triangleNormal, neighborTangent ) < -tolerance;
+		concave = concave || b3Dot( triangleNormal, neighborTangent ) > tolerance;
+	}
+
+	// MineBox3D: at a voxel edge where a wall rises, the two faces own every normal. The ones admitted below lean into
+	// the solid: a box sunk into the floor beside a block placed into it was pushed into the block, and flung out.
+	if ( voxel != NULL && concave )
+	{
+		return b3_neighborSnap;
 	}
 
 	if ( admit )
