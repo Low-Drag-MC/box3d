@@ -655,9 +655,7 @@ typedef enum b3NeighborResult
 // 1.0027 degrees
 #define B3_NEIGHBOR_TOLERANCE 0.0175f
 
-// MineBox3D: the neighbor queries below ask the shape about a triangle by index. A voxel triangle carries its
-// neighbors itself, worked out when the contact's triangles were collected, so they take it too: NULL for a mesh or
-// a height field.
+// MineBox3D: a voxel triangle carries its own neighbors; the queries below take it, NULL for a mesh or height field
 static bool b3GetTriangleNeighborNormal( const b3Shape* shape, int triangleIndex, const b3VoxelTriangle* voxel,
 										 int edgeIndex, b3Vec3* normal )
 {
@@ -868,8 +866,8 @@ static b3NeighborResult b3TestNeighbors( const b3Shape* shape, int triangleIndex
 		concave = concave || b3Dot( triangleNormal, neighborTangent ) > tolerance;
 	}
 
-	// MineBox3D: at a voxel edge where a wall rises, the two faces own every normal. The ones admitted below lean into
-	// the solid: a box sunk into the floor beside a block placed into it was pushed into the block, and flung out.
+	// MineBox3D: at a voxel edge where a wall rises the two faces own every normal; the ones admitted below lean
+	// into the solid
 	if ( voxel != NULL && concave )
 	{
 		return b3_neighborSnap;
@@ -1214,8 +1212,7 @@ static int b3CollideMeshTriangles( b3Cluster** clustersOut, const b3Shape* shape
 {
 	*clustersOut = NULL;
 
-	// MineBox3D: one sided triangles cannot hold a body already inside the terrain. Push it out of the nearest open
-	// face of the box it is in.
+	// MineBox3D: one sided triangles cannot hold a body already inside the terrain: push it out of the box it is in
 	b3LocalManifold rescueManifold;
 	b3LocalManifoldPoint rescuePoints[4];
 	bool rescue = false;
@@ -1482,10 +1479,9 @@ static int b3CollideMeshTriangles( b3Cluster** clustersOut, const b3Shape* shape
 										  manifold->normal, &ownerEdge );
 			}
 
-			// MineBox3D: a voxel edge or vertex contact within 0.999 of the face normal is the face's. Snapped, a capsule
-			// on the seam between two sections is held along its length, not at one point: the face contact beside it
-			// is in the other section's contact, so nothing clusters with it, and a capsule held at one end tipped up
-			// (a sphere has one point anyway, and stays as it is, its normal turned to the face's below).
+			// MineBox3D: a voxel edge or vertex contact along the face normal is the face's. Each section is its own
+			// contact, so on a seam nothing clusters it with the face beside it: snapped, a capsule is held along its
+			// length rather than at one point. A sphere has one point anyway.
 			if ( voxel != NULL && result == b3_neighborAdmit && manifold->feature != b3_featureHullFace &&
 				 shapeB->type != b3_sphereShape &&
 				 b3Dot( manifold->normal, b3MakeNormalFromPoints( vertices[0], vertices[1], vertices[2] ) ) >= 0.999f )
@@ -1565,10 +1561,8 @@ static int b3CollideMeshTriangles( b3Cluster** clustersOut, const b3Shape* shape
 				b3BuildTriangleAndHullFaceContact( manifold, pointCapacity, vertices, hullB, &cache->satCache,
 												   enableSpeculative );
 
-				// MineBox3D: a face contact's point behind a voxel face is the hull reaching into the terrain, so it has
-				// to be in the terrain's solid. A box whose side is flush with a cell edge touches the riser of a stair
-				// beyond it side on, and the snap measured that riser against the far side of the box, in the air
-				// metres away: a slab landing on stairs was flung sideways.
+				// MineBox3D: a point behind a voxel face is the hull reaching into the terrain, so it must be in the
+				// solid; touched side on, the face would measure across the whole hull
 				if ( voxel != NULL )
 				{
 					int kept = 0;
@@ -1620,9 +1614,8 @@ static int b3CollideMeshTriangles( b3Cluster** clustersOut, const b3Shape* shape
 			manifold->triangleIndex = triangleIndex;
 			manifold->triangleNormal = b3MakeNormalFromPoints( vertices[0], vertices[1], vertices[2] );
 
-			// MineBox3D: a voxel edge or vertex contact within 0.999 of the face normal is a face contact; kept tilted,
-			// its impulse pushes sideways. A body's corner just past the seam of two sections finds the edge there with
-			// a normal a degree off, and the face contact that would have owned it is in the other section's contact.
+			// MineBox3D: the same contact kept tilted would push sideways; the face that owns it may be in another
+			// section's contact
 			if ( voxel != NULL && manifold->feature != b3_featureTriangleFace &&
 				 b3Dot( manifold->normal, manifold->triangleNormal ) >= 0.999f )
 			{

@@ -762,7 +762,7 @@ static bool b3CollectRectFcn( const b3VoxelSection* section, int x, int y, int z
 	int sides[2][3];
 	b3MakeRectTriangles( x, y, z, d, w, rect, vertices, sides );
 
-	// The rectangle's four sides and corners are shared by its two triangles
+	// The rectangle's sides are shared by its two triangles
 	int axis = d >> 1;
 	b3Vec3 normal = b3Vec3_zero;
 	b3VoxelSetAxis( &normal, axis, ( d & 1 ) ? 1.0f : -1.0f );
