@@ -640,19 +640,69 @@ static void b3MakeRectTriangles( int x, int y, int z, int d, float w, b3VoxelRec
 static const int b3_voxelFlatEdges[3] = { b3_flatEdge1, b3_flatEdge2, b3_flatEdge3 };
 
 // How far off an edge or a vertex its surroundings are looked at, in cells
-#define B3_VOXEL_NEIGHBOR_PROBE 1.0e-3f
+#define B3_VOXEL_NEIGHBOR_PROBE 1.0e-4f
 
-// The outward normal of the surface across the edge from a to b of a face with this normal: looked at just across
-// the edge, above and below the face's plane
+// Whether a box covers any stretch of the axis aligned segment from a to b moved by offset. The segment is the side of
+// a piece of one cell's face, so it stays in one cell.
+static bool b3VoxelSolidAlong( const b3VoxelSection* section, b3Vec3 a, b3Vec3 b, b3Vec3 offset )
+{
+	b3Vec3 mid = b3Add( b3Lerp( a, b, 0.5f ), offset );
+	if ( b3VoxelInReach( mid ) == false )
+	{
+		return false;
+	}
+
+	int x = b3VoxelFloor( mid.x ), y = b3VoxelFloor( mid.y ), z = b3VoxelFloor( mid.z );
+	uint16_t id = b3VoxelCellAt( section, x, y, z );
+	if ( id == 0 )
+	{
+		return false;
+	}
+
+	b3Vec3 cell = { (float)x, (float)y, (float)z };
+	b3Vec3 d = b3Abs( b3Sub( b, a ) );
+	int along = d.x >= d.y && d.x >= d.z ? 0 : ( d.y >= d.z ? 1 : 2 );
+	float lower = b3MinFloat( b3VoxelAxis( a, along ), b3VoxelAxis( b, along ) ) - b3VoxelAxis( cell, along );
+	float upper = b3MaxFloat( b3VoxelAxis( a, along ), b3VoxelAxis( b, along ) ) - b3VoxelAxis( cell, along );
+	b3Vec3 local = b3Sub( mid, cell );
+
+	const b3VoxelGrid* grid = section->grid;
+	const b3VoxelCollider* collider = grid->colliders.data + id;
+	for ( int k = 0; k < collider->boxCount; ++k )
+	{
+		const b3VoxelBox* box = grid->boxes.data + collider->boxStart + k;
+		bool across = true;
+		for ( int axis = 0; axis < 3; ++axis )
+		{
+			float p = b3VoxelAxis( local, axis );
+			if ( axis != along && ( p < b3VoxelAxis( box->lower, axis ) || p > b3VoxelAxis( box->upper, axis ) ) )
+			{
+				across = false;
+			}
+		}
+
+		float overlap = b3MinFloat( upper, b3VoxelAxis( box->upper, along ) ) -
+						b3MaxFloat( lower, b3VoxelAxis( box->lower, along ) );
+		if ( across && overlap > B3_VOXEL_EPSILON )
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// The outward normal of the surface across the edge from a to b of a face with this normal. A wall rising along any
+// of the edge makes it concave: the faces own every normal there.
 static b3Vec3 b3VoxelNeighborNormal( const b3VoxelSection* section, b3Vec3 a, b3Vec3 b, b3Vec3 normal )
 {
 	b3Vec3 outward = b3Normalize( b3Cross( b3Sub( b, a ), normal ) );
-	b3Vec3 across = b3MulAdd( b3Lerp( a, b, 0.5f ), B3_VOXEL_NEIGHBOR_PROBE, outward );
-	if ( b3VoxelSolidAt( section, b3MulAdd( across, B3_VOXEL_NEIGHBOR_PROBE, normal ) ) )
+	if ( b3VoxelSolidAlong( section, a, b, b3MulSV( B3_VOXEL_NEIGHBOR_PROBE, b3Add( outward, normal ) ) ) )
 	{
-		// A wall rises from the edge
 		return b3Neg( outward );
 	}
+
+	b3Vec3 across = b3MulAdd( b3Lerp( a, b, 0.5f ), B3_VOXEL_NEIGHBOR_PROBE, outward );
 
 	if ( b3VoxelSolidAt( section, b3MulSub( across, B3_VOXEL_NEIGHBOR_PROBE, normal ) ) )
 	{

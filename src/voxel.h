@@ -124,6 +124,11 @@ typedef struct b3VoxelTriangle
 // any of them by more than tolerance along an axis, the voxel form of a mesh vertex ring (b3IsInMeshVertexRing).
 static inline bool b3IsInVoxelVertexCone( uint8_t octants, b3Vec3 normal, float tolerance )
 {
+	if ( octants == 0 )
+	{
+		return false;
+	}
+
 	for ( int octant = 0; octant < 8; ++octant )
 	{
 		if ( ( octants & ( 1 << octant ) ) == 0 )
