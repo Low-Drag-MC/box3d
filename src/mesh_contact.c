@@ -1482,6 +1482,17 @@ static int b3CollideMeshTriangles( b3Cluster** clustersOut, const b3Shape* shape
 										  manifold->normal, &ownerEdge );
 			}
 
+			// MineBox3D: a voxel edge or vertex contact within 0.999 of the face normal is the face's. Snapped, a capsule
+			// on the seam between two sections is held along its length, not at one point: the face contact beside it
+			// is in the other section's contact, so nothing clusters with it, and a capsule held at one end tipped up
+			// (a sphere has one point anyway, and stays as it is, its normal turned to the face's below).
+			if ( voxel != NULL && result == b3_neighborAdmit && manifold->feature != b3_featureHullFace &&
+				 shapeB->type != b3_sphereShape &&
+				 b3Dot( manifold->normal, b3MakeNormalFromPoints( vertices[0], vertices[1], vertices[2] ) ) >= 0.999f )
+			{
+				result = b3_neighborSnap;
+			}
+
 			// Check deep overlap before skipping.
 			if ( result == b3_neighborSkip )
 			{
