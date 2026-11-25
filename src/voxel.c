@@ -1854,7 +1854,10 @@ static void b3InvalidateSectionContacts( b3World* world, b3VoxelSection* section
 		int otherEdge = edgeIndex ^ 1;
 		int otherShapeId = otherEdge == 1 ? contact->shapeIdB : contact->shapeIdA;
 		b3Shape* other = b3Array_Get( world->shapes, otherShapeId );
-		if ( b3AABB_Overlaps( other->aabb, region ) == false )
+		// the cached triangles cover the query bounds, which can reach further than the shape now does
+		bool cached = ( contact->flags & b3_simMeshContact ) != 0 &&
+					  b3AABB_Overlaps( contact->meshContact.queryBounds, region );
+		if ( b3AABB_Overlaps( other->aabb, region ) == false && cached == false )
 		{
 			continue;
 		}
